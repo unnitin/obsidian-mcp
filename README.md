@@ -407,3 +407,11 @@ All settings can be set via environment variables or a `.env` file in the projec
 | MCP server | `fastmcp` (stdio transport) |
 | File watcher | `watchdog` (FSEvents on macOS) |
 | Package manager | `uv` |
+
+---
+
+## License
+
+MIT: see [LICENSE](LICENSE).
+
+PDF support uses [PyMuPDF](https://github.com/pymupdf/PyMuPDF) (through `pymupdf4llm`), which is licensed under the AGPL-3.0, or commercially by Artifex. It's installed from PyPI as a dependency and isn't part of this repository. If you redistribute this server bundled with its dependencies (an app bundle or a container image, say), the AGPL's terms apply to PyMuPDF in that bundle. The other dependencies are MIT, BSD or Apache-2.0.
