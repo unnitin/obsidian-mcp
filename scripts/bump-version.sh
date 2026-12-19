@@ -26,9 +26,14 @@ sed -i.bak "s/^version = \".*\"/version = \"${VERSION}\"/" "$PYPROJECT"
 rm -f "${PYPROJECT}.bak"
 echo "    packages/backend/pyproject.toml"
 
-# pyproject.toml is the single source of truth: the package exports
-# __version__ from installed metadata, so there is no second place to keep
-# in step.
+# The package exports __version__ from installed metadata, so pyproject.toml
+# is the only place in the Python code. The plugin's manifests carry their own
+# copy, which Claude Code reads to offer updates.
+for MANIFEST in "$REPO_ROOT/plugin/.claude-plugin/plugin.json" "$REPO_ROOT/.claude-plugin/marketplace.json"; do
+  sed -i.bak -E "s/(\"version\": )\"[^\"]*\"/\1\"${VERSION}\"/" "$MANIFEST"
+  rm -f "${MANIFEST}.bak"
+  echo "    ${MANIFEST#"$REPO_ROOT"/}"
+done
 
 echo ""
 echo "==> Next: move the CHANGELOG's [Unreleased] section under [${VERSION}]."

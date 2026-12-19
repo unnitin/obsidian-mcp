@@ -170,6 +170,31 @@ the embedding model (~130 MB, one-time) and indexes your vault. While it runs, a
 file watcher keeps the index up to date; the next start catches up on anything
 that changed in between.
 
+### Or: Claude Code, as a plugin
+
+The plugin bundles the server and five skills. In Claude Code (2.1.275 or later):
+
+```
+/plugin install obsidian-search --marketplace unnitin/obsidian-mcp
+```
+
+It asks for your vault's folder when you enable it, and optionally for notes on
+your vault's conventions and whether to log questions. It starts the server with
+`uvx` straight from this repository, so it needs [uv](https://docs.astral.sh/uv/)
+and nothing else installed.
+
+| Skill | Use it for |
+|-------|-----------|
+| `vault-research` | Answering from your notes, searching a few ways, reading before concluding, citing notes |
+| `meeting-prep` | A brief before a meeting or 1:1: last conversations, open items, commitments, what to raise |
+| `weekly-review` | What changed this week: decisions, open loops, follow-ups |
+| `capture` | Saving something where it belongs, following your vault's conventions |
+| `topic-timeline` | How a topic or decision evolved across dated notes |
+
+For Claude Desktop or claude.ai, `bash scripts/package-skills.sh` zips each
+skill into `dist/skills/`; upload them under Settings → Capabilities → Skills,
+alongside the MCP server configured above.
+
 ### Using a Mac mini as the host
 
 The vault and the index can live on a Mac mini that stays on, with Claude
