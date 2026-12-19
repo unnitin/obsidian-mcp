@@ -15,6 +15,43 @@ All notable changes to obsidian-mcp are documented here.
 - **`OBSIDIAN_SEARCH_VAULT_GUIDE`**: your vault's conventions, added to the MCP
   server's instructions.
 
+### Fixed — notes that never reached the index
+
+- **A date in a note's frontmatter** (`updated: 2026-10-25`) stopped the note
+  from indexing: YAML loads it as a `date`, which the metadata column couldn't
+  store as JSON. Frontmatter values are now made JSON-safe (dates become ISO
+  strings), and the store no longer fails a note over metadata.
+- **Frontmatter that isn't valid YAML** stopped the note from indexing. The
+  block is now dropped with a warning and the note indexed without it.
+- **Chunks longer than the embedding model reads** were silently cut off at its
+  limit (512 tokens for the default model). Sizes were estimated as characters
+  ÷ 4, and tables, callouts, diagrams and sentence-less text (bullet lists) were
+  never split. Chunks are now measured with the model's own tokenizer and capped
+  at what it reads, splitting by sentence, then line, then word.
+
+### Changed — search
+
+- **Every chunk starts with its note's place in the vault**, "Folder / Sub /
+  Title", then its headings, so a passage from the middle of a note still says
+  what it belongs to, in its embedding and in the keyword index.
+- **Hybrid search:** queries are matched by meaning and by keywords (BM25 over
+  an FTS5 index of the same chunks, in the same database file), and the two
+  rankings merged by reciprocal rank fusion. `OBSIDIAN_SEARCH_KEYWORD_SEARCH=false`
+  turns keywords off. Passages only keywords found still report their
+  similarity in meaning as their score.
+- **Chunks default to 300 tokens** (from 512) with 45 of overlap (from 50).
+
+Measured with `obsidian-search-eval` on a 268-note vault and 22 questions
+(rank of the expected note):
+
+| | hit@1 | hit@3 | hit@5 | hit@10 | MRR@10 |
+|---|---|---|---|---|---|
+| 0.5.0 | 55% | 77% | 77% | 86% | 0.672 |
+| + indexing fixes | 50% | 77% | 86% | 91% | 0.658 |
+| + context in chunks | 68% | 82% | 82% | 91% | 0.745 |
+| + 300-token chunks | 77% | 86% | 91% | 95% | 0.830 |
+| + keyword search (now the default) | 82% | 95% | 95% | 95% | 0.879 |
+
 ### Changed — the tools a model sees
 
 - **Server instructions** describe the vault, its paths and that writes only
@@ -47,6 +84,10 @@ All notable changes to obsidian-mcp are documented here.
 
 ### Migration
 
+- **Rebuild the index.** Chunks are now built differently, which is recorded in
+  the index profile; the server refuses to start on an index built before and
+  says which file to delete. Delete `.obsidian-search/semantic-search.db` in the
+  vault and it is rebuilt on the next start.
 - **Remove `OBSIDIAN_SEARCH_HOST`, `OBSIDIAN_SEARCH_PORT` and
   `OBSIDIAN_SEARCH_API_TOKEN` from any `.env` file.** An `OBSIDIAN_SEARCH_` entry
   in `.env` that isn't a setting stops the server at startup. Set as environment

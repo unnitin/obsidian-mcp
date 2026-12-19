@@ -1,4 +1,5 @@
-"""Search pipeline — embed query, ANN search, optional rerank, normalize scores."""
+"""Search pipeline — embed the query, rank by meaning and by keywords, merge the
+two rankings, optionally rerank, and report each passage's similarity."""
 
 from __future__ import annotations
 
@@ -8,6 +9,20 @@ from obsidian_search.config import Settings
 from obsidian_search.embedding.embedder import Embedder
 from obsidian_search.models import Chunk, SearchResult, SourceType
 from obsidian_search.store.vector_store import VectorStore
+
+#: Reciprocal rank fusion constant: a passage scores 1 / (RRF_K + rank) in each
+#: list it appears in. 60 is the usual value; it keeps one list's top hit from
+#: drowning out passages both lists agree on.
+RRF_K = 60
+
+
+def fuse(*rankings: list[str]) -> list[str]:
+    """Merge ranked lists of ids by reciprocal rank fusion, best first."""
+    scores: dict[str, float] = {}
+    for ranking in rankings:
+        for rank, chunk_id in enumerate(ranking, 1):
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (RRF_K + rank)
+    return sorted(scores, key=lambda i: scores[i], reverse=True)
 
 
 class Searcher:
@@ -37,20 +52,33 @@ class Searcher:
         query_vec: np.ndarray = self.embedder.encode_query(query)
 
         # ANN search — fetch more candidates than needed for post-filtering / reranking
+        width = self.settings.rerank_candidates
         candidates = self.store.search(
-            query_vector=query_vec,
-            top_k=self.settings.rerank_candidates,
-            source_types=source_types,
-            tags=tags,
+            query_vector=query_vec, top_k=width, source_types=source_types, tags=tags
         )
-
-        if not candidates:
+        keyword_hits = (
+            self.store.keyword_search(query, top_k=width, source_types=source_types, tags=tags)
+            if self.settings.keyword_search
+            else []
+        )
+        if not candidates and not keyword_hits:
             return []
 
         # Convert ANN L2 distances → cosine similarity scores in [0, 1].
         # sqlite-vec returns L2 distance on normalised vectors; cosine sim = 1 - dist²/2
+        chunks: dict[str, Chunk] = {c.id: c for c, _ in [*candidates, *keyword_hits]}
+        similarity: dict[str, float] = {
+            chunk.id: float(np.clip(1.0 - (dist**2) / 2.0, 0.0, 1.0)) for chunk, dist in candidates
+        }
+        # Passages only the keywords found still report how close they are in
+        # meaning, so every score means the same thing.
+        missing = [i for i in chunks if i not in similarity]
+        for chunk_id, vec in self.store.embeddings_for(missing).items():
+            similarity[chunk_id] = float(np.clip(np.dot(query_vec, vec), 0.0, 1.0))
+
+        order = fuse([c.id for c, _ in candidates], [c.id for c, _ in keyword_hits])
         ann_scored: list[tuple[Chunk, float]] = [
-            (chunk, float(np.clip(1.0 - (dist**2) / 2.0, 0.0, 1.0))) for chunk, dist in candidates
+            (chunks[i], similarity.get(i, 0.0)) for i in order[:width]
         ]
 
         # Optional cross-encoder reranking.
