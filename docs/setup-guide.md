@@ -85,12 +85,13 @@ prefix.
 | `VAULT_PATH` | *(required)* | Absolute path to your Obsidian vault |
 | `OBSIDIAN_SEARCH_ALLOW_PRIVATE_URLS` | `false` | Let `index_url` fetch private/loopback/link-local addresses |
 | `OBSIDIAN_SEARCH_VAULT_GUIDE` | *(empty)* | Conventions of your vault (how notes are named, what folders hold), added to the server's instructions for the model |
+| `OBSIDIAN_SEARCH_KEYWORD_SEARCH` | `true` | Merge keyword (BM25) matches with matches by meaning; `false` for meaning only |
 | `OBSIDIAN_SEARCH_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | HuggingFace model ID (~130 MB, 384 dims) |
 | `OBSIDIAN_SEARCH_DEVICE` | `cpu` | Torch device for the embedder and the reranker |
 | `OBSIDIAN_SEARCH_EMBEDDING_BATCH_SIZE` | `32` | Texts per model batch; also sizes the indexing transaction (×8) |
-| `OBSIDIAN_SEARCH_CHUNK_MAX_TOKENS` | `512` | Max tokens per chunk |
+| `OBSIDIAN_SEARCH_CHUNK_MAX_TOKENS` | `300` | Max tokens per chunk (never more than the embedding model reads) |
 | `OBSIDIAN_SEARCH_CHUNK_MIN_TOKENS` | `64` | Min tokens (smaller chunks are merged) |
-| `OBSIDIAN_SEARCH_CHUNK_OVERLAP_TOKENS` | `50` | Token overlap between chunks |
+| `OBSIDIAN_SEARCH_CHUNK_OVERLAP_TOKENS` | `45` | Token overlap between chunks |
 | `OBSIDIAN_SEARCH_DEFAULT_TOP_K` | `10` | Result count when a caller omits `top_k` |
 | `OBSIDIAN_SEARCH_RERANK_CANDIDATES` | `50` | ANN candidates fetched before filtering/reranking |
 | `OBSIDIAN_SEARCH_RERANKER_ENABLED` | `false` | Enable the cross-encoder reranker |
@@ -119,7 +120,7 @@ Settings are shown without their `OBSIDIAN_SEARCH_` prefix.
 |----------|---------------|
 | Large vault (> 10k notes) | Increase `EMBEDDING_BATCH_SIZE` to 64 |
 | Slow search responses | Decrease `RERANK_CANDIDATES` to 20 |
-| Very long notes | Decrease `CHUNK_MAX_TOKENS` to 256 |
+| Passages too short to answer from | Increase `CHUNK_MAX_TOKENS` (up to the model's limit); measure with `obsidian-search-eval` |
 | Poor recall on short notes | Decrease `CHUNK_MIN_TOKENS` to 32 |
 | Filtered searches feel slow | Expected: a rare `source_types`/`tags` filter widens the ANN search until enough results survive |
 | Apple Silicon (M1/M2/M3) | Both models run on **CPU by default**, deliberately — MPS maps model weights into both CPU and GPU address space, costing ~1 GB per model. Set `DEVICE=mps` only if you want that trade |

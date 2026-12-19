@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,6 +27,10 @@ class TaskPrefixes:
 
 
 # No instruction — the safe default for a model we have no entry for.
+#: How chunk text is built (context line, heading, size cap). Part of the
+#: profile, because an index of chunks built another way must be rebuilt.
+CHUNK_FORMAT = 2
+
 _NO_PREFIXES = TaskPrefixes(document="", query="")
 
 # Nomic models are trained with explicit task prefixes on both sides.
@@ -79,7 +84,10 @@ class Embedder:
         Stored alongside the index so a model or prefix-convention change is
         detected instead of silently returning results from mismatched vectors.
         """
-        return f"{self.model_name}|doc={self.prefixes.document}|query={self.prefixes.query}"
+        return (
+            f"{self.model_name}|doc={self.prefixes.document}|query={self.prefixes.query}"
+            f"|chunks={CHUNK_FORMAT}"
+        )
 
     @property
     def legacy_profile(self) -> str:
@@ -92,6 +100,28 @@ class Embedder:
         one whose vectors no longer match the queries we now generate.
         """
         return f"{self.model_name}|doc={_NOMIC.document}|query={_NOMIC.query}"
+
+    def token_counter(self) -> Callable[[str], int] | None:
+        """Count tokens with the model's own tokenizer once it is loaded, else None.
+
+        Chunk sizes are measured with this, so a chunk never runs past what the
+        model reads; before the model loads (and in tests) chunkers estimate.
+        """
+        model = getattr(self, "_model", None)
+        if model is None:
+            return None
+        tokenizer = model.tokenizer
+
+        def count(text: str) -> int:
+            return len(tokenizer(text, add_special_tokens=False, verbose=False)["input_ids"])
+
+        return count
+
+    @property
+    def max_input_tokens(self) -> int | None:
+        """Tokens of text the model reads, less its two special tokens; None if unloaded."""
+        model = getattr(self, "_model", None)
+        return None if model is None else int(model.max_seq_length) - 2
 
     def load(self) -> Any:  # noqa: ANN401
         """Load the model now. Callers use this to warm up before serving."""

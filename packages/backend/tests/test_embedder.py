@@ -6,7 +6,7 @@ import threading
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-from obsidian_search.embedding.embedder import Embedder, prefixes_for
+from obsidian_search.embedding.embedder import CHUNK_FORMAT, Embedder, prefixes_for
 
 
 def _mock_model(output_dims: int = 384) -> MagicMock:
@@ -262,10 +262,12 @@ class TestLegacyProfile:
         e = Embedder(model_name="BAAI/bge-small-en-v1.5")
         assert e.legacy_profile != e.profile
 
-    def test_matches_current_profile_for_nomic(self) -> None:
-        """Nomic was always prefixed this way, so such an index is still valid."""
+    def test_a_legacy_nomic_index_is_rebuilt_for_the_new_chunk_format(self) -> None:
+        """Nomic was always prefixed this way, but its chunks were built the old way."""
         e = Embedder(model_name="nomic-ai/nomic-embed-text-v1.5")
-        assert e.legacy_profile == e.profile
+        assert e.legacy_profile != e.profile
+        assert e.profile.startswith(e.legacy_profile)
+        assert e.profile.endswith(f"|chunks={CHUNK_FORMAT}")
 
 
 class TestBatchSizePlumbing:

@@ -22,7 +22,7 @@ class TestSettingsDefaults:
 
     def test_default_chunk_max_tokens(self) -> None:
         s = Settings(vault_path="/tmp/vault")
-        assert s.chunk_max_tokens == 512
+        assert s.chunk_max_tokens == 300
 
     def test_default_chunk_min_tokens(self) -> None:
         s = Settings(vault_path="/tmp/vault")
@@ -30,7 +30,7 @@ class TestSettingsDefaults:
 
     def test_default_chunk_overlap_tokens(self) -> None:
         s = Settings(vault_path="/tmp/vault")
-        assert s.chunk_overlap_tokens == 50
+        assert s.chunk_overlap_tokens == 45
 
     def test_default_watcher_debounce(self) -> None:
         s = Settings(vault_path="/tmp/vault")

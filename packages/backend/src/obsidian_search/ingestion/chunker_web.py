@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urljoin
 
@@ -35,11 +36,13 @@ class WebChunker:
         overlap_tokens: int = 50,
         timeout: float = 30.0,
         allow_private_urls: bool = False,
+        count_tokens: Callable[[str], int] | None = None,
     ) -> None:
         self._md_chunker = MarkdownChunker(
             max_tokens=max_tokens,
             min_tokens=min_tokens,
             overlap_tokens=overlap_tokens,
+            count_tokens=count_tokens,
         )
         self._timeout = timeout
         self._allow_private_urls = allow_private_urls
@@ -126,6 +129,9 @@ class WebChunker:
             content=extracted,
             file_path=url,
             mtime=mtime,
+            # The address without its scheme heads each chunk, as a note's
+            # folder and title do.
+            context=url.split("://", 1)[-1].rstrip("/"),
         )
 
         chunks: list[Chunk] = []

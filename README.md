@@ -47,6 +47,8 @@ See [`docs/userflows.md`](docs/userflows.md) for detailed Mermaid diagrams of ev
 ### Indexing
 
 - **Markdown notes** — header-hierarchy chunking with YAML frontmatter stored as metadata; Obsidian tags used for filtering
+- **Context in every chunk** — each chunk starts with its note's folder path and title, then its headings, so a passage from the middle of a note still says where it came from
+- **Sized by the model** — chunks are measured with the embedding model's own tokenizer and never run past what it reads; text without sentence breaks (long bullet lists) is split by line
 - **Tables** — kept as atomic chunks; oversized tables split on row boundaries with header repeated
 - **Mermaid diagrams** — DSL text indexed as-is with surrounding context
 - **Figure embeds** (`![[image.png]]`) — surrounding paragraph and caption indexed
@@ -56,13 +58,14 @@ See [`docs/userflows.md`](docs/userflows.md) for detailed Mermaid diagrams of ev
 
 ### Search
 
-- Query embedding → ANN search (top-50 candidates) → CrossEncoder rerank → top K results
-- Filter by source type (`markdown`, `pdf`, `web`) or Obsidian frontmatter tags
+- **Hybrid:** the query is matched by meaning (embedding ANN search) and by keywords (BM25 over the same chunks, in SQLite FTS5); the two rankings are merged by reciprocal rank fusion, then optionally reranked
+- Keywords catch names, acronyms and exact phrases a small embedding model blurs
+- Filter by source type (`markdown`, `pdf`, `web`) or Obsidian tags
 - ~50–120 ms end-to-end on Apple Silicon
 
 ### Vector storage
 
-- `sqlite-vec` — single `.db` file, no companion WAL/SHM files, safe for iCloud sync
+- `sqlite-vec` and an FTS5 keyword index — one `.db` file, no companion WAL/SHM files, safe for iCloud sync
 - Stored at `{vault}/.obsidian-search/semantic-search.db`
 - Incremental updates: mtime-based deduplication skips unchanged chunks
 
@@ -332,11 +335,12 @@ All settings can be set via environment variables or a `.env` file in the projec
 | `VAULT_PATH` | *(required)* | Absolute path to your Obsidian vault |
 | `OBSIDIAN_SEARCH_ALLOW_PRIVATE_URLS` | `false` | Allow `index_url` to fetch private/loopback addresses |
 | `OBSIDIAN_SEARCH_VAULT_GUIDE` | *(empty)* | Conventions of your vault, added to the server's instructions for the model |
+| `OBSIDIAN_SEARCH_KEYWORD_SEARCH` | `true` | Merge keyword (BM25) matches with matches by meaning; `false` for meaning only |
 | `OBSIDIAN_SEARCH_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | HuggingFace model ID |
 | `OBSIDIAN_SEARCH_DEVICE` | `cpu` | Torch device for the embedder and reranker. MPS costs ~1 GB of address space per model |
 | `OBSIDIAN_SEARCH_DEFAULT_TOP_K` | `10` | Result count when a caller omits `top_k` |
 | `OBSIDIAN_SEARCH_RERANK_CANDIDATES` | `50` | ANN candidates fetched before filtering and optional reranking |
-| `OBSIDIAN_SEARCH_CHUNK_MAX_TOKENS` | `512` | Maximum tokens per chunk |
+| `OBSIDIAN_SEARCH_CHUNK_MAX_TOKENS` | `300` | Maximum tokens per chunk (never more than the embedding model reads) |
 | `OBSIDIAN_SEARCH_CHUNK_MIN_TOKENS` | `64` | Minimum tokens before merging |
 | `OBSIDIAN_SEARCH_EXCLUDED_FOLDERS` | `[]` | JSON array of folder names to skip |
 | `OBSIDIAN_SEARCH_WATCHER_DEBOUNCE_SECONDS` | `2.0` | Debounce delay for file watcher |
