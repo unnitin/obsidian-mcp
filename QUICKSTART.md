@@ -17,18 +17,7 @@ bash scripts/install.sh
 
 ---
 
-## 2. Start the backend
-
-```bash
-VAULT_PATH="/path/to/your/vault" bash scripts/start-backend.sh
-```
-
-The first run downloads the embedding model (~130 MB, one-time). The server
-listens at `http://127.0.0.1:51234` and automatically indexes your vault.
-
----
-
-## 3. Connect to Claude
+## 2. Connect to Claude
 
 Add this to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
@@ -47,16 +36,16 @@ Add this to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 }
 ```
 
-Restart Claude Desktop. Claude can now search and read your vault.
+Restart Claude Desktop. It starts the server itself: the first start downloads
+the embedding model (~130 MB, one-time) and indexes your vault.
 
 ---
 
 ## Verify
 
-```bash
-curl http://127.0.0.1:51234/health
-curl http://127.0.0.1:51234/status
-```
+Ask Claude: *"How many documents are in my vault index?"* It answers with the
+`get_index_status` tool. If Claude shows no obsidian-search tools, check
+`~/Library/Logs/obsidian-search-mcp.log`.
 
 ---
 
@@ -74,17 +63,19 @@ curl http://127.0.0.1:51234/status
   Mac mini (always on, local network)        ▼
   ┌────────────────────────────────┐   iCloud Drive
   │  iCloud Drive syncs vault ◄────┼──────────────
-  │  obsidian-search backend       │
+  │  obsidian-search MCP server    │
   │    • indexes your vault        │
-  │    • FastAPI  :51234           │
-  │    • MCP server (stdio)        │
+  │    • started over SSH          │
   └────────────────────────────────┘
                              ▲
-                             │ Claude Desktop (MCP)
-                    Claude on Mac mini or other Mac
+                             │ ssh (stdio MCP)
+                    Claude Desktop on another Mac
 ```
 
-The **Python backend runs on the Mac mini** — not in iCloud, not on Obsidian's servers. It reads your vault from the local iCloud Drive folder (which macOS syncs for you), builds a local vector index, and exposes a search API. Everything stays on your own hardware.
+The **Python MCP server runs on the Mac mini**: not in iCloud, not on Obsidian's
+servers. Claude Desktop on another Mac starts it there over SSH. It reads your
+vault from the local iCloud Drive folder (which macOS syncs for you) and builds
+a local vector index. Everything stays on your own hardware.
 
 ---
 
@@ -116,7 +107,7 @@ bash scripts/install.sh
 
 #### 3. Prevent the Mac mini from sleeping
 
-The server stops if the machine sleeps. Disable sleep for the power adapter:
+SSH can't reach the Mac mini while it sleeps. Disable sleep for the power adapter:
 
 ```bash
 sudo pmset -c sleep 0 disksleep 0
@@ -124,87 +115,11 @@ sudo pmset -c sleep 0 disksleep 0
 
 Or via **System Settings → Energy → Power Adapter → "Prevent automatic sleeping when the display is off" → On**.
 
-#### 4. Set up auto-start with launchd
+#### 4. Turn on SSH
 
-This makes the server start automatically at login and restart if it crashes. Create the file:
+On the Mac mini: **System Settings → General → Sharing → Remote Login** → On.
 
-```
-~/Library/LaunchAgents/com.obsidian-search.backend.plist
-```
-
-with this content (replace `yourname` and `YourVaultName`):
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.obsidian-search.backend</string>
-
-  <key>ProgramArguments</key>
-  <array>
-    <string>/Users/yourname/.local/bin/uv</string>
-    <string>run</string>
-    <string>--project</string>
-    <string>/Users/yourname/obsidian-mcp/packages/backend</string>
-    <string>obsidian-search-api</string>
-  </array>
-
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>VAULT_PATH</key>
-    <string>/Users/yourname/Library/Mobile Documents/iCloud~md~obsidian/Documents/YourVaultName</string>
-    <key>HOME</key>
-    <string>/Users/yourname</string>
-    <key>OBSIDIAN_SEARCH_HOST</key>
-    <string>0.0.0.0</string>
-    <!-- Required: listening beyond loopback without a token would expose note
-         contents and file indexing to the whole network, so the server exits
-         at startup if this is missing. Generate one with:
-         python -c 'import secrets; print(secrets.token_urlsafe(32))' -->
-    <key>OBSIDIAN_SEARCH_API_TOKEN</key>
-    <string>paste-your-generated-token-here</string>
-  </dict>
-
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-
-  <key>StandardOutPath</key>
-  <string>/tmp/obsidian-search.log</string>
-  <key>StandardErrorPath</key>
-  <string>/tmp/obsidian-search.err</string>
-</dict>
-</plist>
-```
-
-Load it:
-
-```bash
-launchctl load ~/Library/LaunchAgents/com.obsidian-search.backend.plist
-```
-
-Verify it's running:
-
-```bash
-launchctl list | grep obsidian-search   # should show a PID
-curl http://localhost:51234/health
-tail -f /tmp/obsidian-search.log
-```
-
-> **`uv` path** — If `uv` wasn't installed via the default installer, find its path with `which uv` and update the plist accordingly.
-
-#### 5. Allow the port through macOS Firewall
-
-So other Macs on your network can reach the server:
-
-1. **System Settings → Network → Firewall → Options → +**
-2. Find and add `uvicorn` (under `.venv/bin/uvicorn` in the project folder) → **Allow incoming connections**
-
-#### 6. Find the Mac mini's local IP
+#### 5. Find the Mac mini's local IP
 
 ```bash
 ipconfig getifaddr en0    # Wi-Fi
@@ -213,9 +128,19 @@ ipconfig getifaddr en1    # Ethernet (use whichever shows an IP)
 
 Example result: `192.168.1.42`
 
-#### 7. Configure clients on other Macs
+#### 6. Log in with a key
 
-**Claude Desktop** — In `~/Library/Application Support/Claude/claude_desktop_config.json`:
+Claude Desktop can't answer a password prompt. From the other Mac:
+
+```bash
+ssh-copy-id yourname@192.168.1.42
+ssh yourname@192.168.1.42 true    # must return without asking for anything
+```
+
+#### 7. Configure Claude Desktop on other Macs
+
+In `~/Library/Application Support/Claude/claude_desktop_config.json`:
+
 ```json
 {
   "mcpServers": {
@@ -223,25 +148,21 @@ Example result: `192.168.1.42`
       "command": "ssh",
       "args": [
         "yourname@192.168.1.42",
-        "uv run --project /Users/yourname/obsidian-mcp/packages/backend python -m obsidian_search.mcp.server"
-      ],
-      "env": {}
+        "VAULT_PATH='/Users/yourname/Library/Mobile Documents/iCloud~md~obsidian/Documents/YourVaultName' /Users/yourname/.local/bin/uv run --project /Users/yourname/obsidian-mcp/packages/backend python -m obsidian_search.mcp.server"
+      ]
     }
   }
 }
 ```
 
-Alternatively, run Claude Desktop on the Mac mini directly and keep the MCP config pointing to `127.0.0.1`.
+The SSH session doesn't read your shell profile, hence the full path to `uv` and
+the vault path on the command line. If `uv` is elsewhere, find it with `which uv`
+on the Mac mini.
+
+Alternatively, run Claude Desktop on the Mac mini itself with the config from step 2.
 
 #### 8. Verify everything
 
-From any Mac on your network:
-
-```bash
-# /health is the only unauthenticated route
-curl http://192.168.1.42:51234/health
-
-# everything else needs the token from the plist
-curl -H "Authorization: Bearer $OBSIDIAN_SEARCH_API_TOKEN" \
-  http://192.168.1.42:51234/status
-```
+Restart Claude Desktop on the other Mac and ask: *"How many documents are in my
+vault index?"* If no obsidian-search tools appear, check
+`~/Library/Logs/obsidian-search-mcp.log` on the Mac mini.

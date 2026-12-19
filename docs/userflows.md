@@ -17,7 +17,6 @@ graph LR
     end
 
     subgraph Backend ["🐍 Python Backend (local process)"]
-        API["FastAPI<br/>port 51234"]
         MCP_SRV["FastMCP Server<br/>(stdio)"]
         Embedder["bge-small-en-v1.5<br/>(sentence-transformers)"]
         Watcher["watchdog<br/>FSEventsObserver"]
@@ -27,20 +26,16 @@ graph LR
         Obsidian["Obsidian App<br/>(edits files on disk)"]
         Claude["Claude Desktop"]
         LLMs["Other LLMs via MCP"]
-        Scripts["Local scripts<br/>(optional)"]
     end
 
     Obsidian --> Notes
-    Scripts -->|"HTTP"| API
     Claude -->|"stdio MCP"| MCP_SRV
     LLMs -->|"stdio MCP"| MCP_SRV
-    API --> Embedder
     MCP_SRV --> Embedder
     MCP_SRV -->|"create / append notes"| Notes
     Embedder --> DB
     Watcher -->|"monitors"| Notes
-    Watcher -->|"triggers reindex"| API
-    API --> DB
+    Watcher -->|"triggers reindex"| Embedder
     MCP_SRV --> DB
 ```
 

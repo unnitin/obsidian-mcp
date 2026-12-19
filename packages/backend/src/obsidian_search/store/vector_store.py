@@ -27,7 +27,7 @@ class VectorStore:
     """SQLite-backed vector store.
 
     The connection is shared across threads (``check_same_thread=False``) because
-    the API threadpool, the watcher's debounce timers, and the ``/reindex`` worker
+    MCP tool calls, the watcher's debounce timers, and its startup reconciliation
     all write through the same instance.  A single connection has one transaction
     slot, so every write is serialised through ``_write_lock``; without it,
     concurrent ``BEGIN IMMEDIATE`` calls raise "cannot start a transaction within

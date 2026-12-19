@@ -2,7 +2,7 @@
 Lightweight end-to-end integration tests.
 
 Uses a FakeEmbedder (word-hash vectors, no model download) to exercise the
-full pipeline: markdown → chunk → embed → sqlite-vec → search → HTTP API.
+full pipeline: markdown → chunk → embed → sqlite-vec → search.
 """
 
 from __future__ import annotations
@@ -13,8 +13,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from httpx import ASGITransport, AsyncClient
-from obsidian_search.api.server import create_app
 from obsidian_search.config import Settings
 from obsidian_search.embedding.embedder import Embedder
 from obsidian_search.ingestion.pipeline import IndexingPipeline
@@ -146,18 +144,6 @@ def indexed_pipeline(pipeline: IndexingPipeline, vault: Path) -> IndexingPipelin
     return pipeline
 
 
-@pytest.fixture()
-async def client(
-    settings: Settings,
-    store: VectorStore,
-    embedder: Embedder,
-    indexed_pipeline: IndexingPipeline,
-) -> AsyncClient:  # type: ignore[misc]
-    app = create_app(settings=settings, store=store, embedder=embedder)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        yield ac  # type: ignore[misc]
-
-
 # ── Indexing pipeline tests ───────────────────────────────────────────────────
 
 
@@ -268,52 +254,3 @@ class TestSemanticSearch:
         results = searcher.search("quantum computing", top_k=10)
         scores = [r.score for r in results]
         assert scores == sorted(scores, reverse=True)
-
-
-# ── HTTP API tests ────────────────────────────────────────────────────────────
-
-
-class TestHTTPAPI:
-    async def test_health_returns_ok(self, client: AsyncClient) -> None:
-        resp = await client.get("/health")
-        assert resp.status_code == 200
-        assert resp.json()["status"] == "ok"
-
-    async def test_search_200(self, client: AsyncClient) -> None:
-        resp = await client.post("/search", json={"query": "quantum computing"})
-        assert resp.status_code == 200
-
-    async def test_search_response_shape(self, client: AsyncClient) -> None:
-        resp = await client.post("/search", json={"query": "qubits", "top_k": 3})
-        data = resp.json()
-        assert "results" in data
-        assert "query_time_ms" in data
-        assert len(data["results"]) <= 3
-
-    async def test_search_result_fields(self, client: AsyncClient) -> None:
-        resp = await client.post("/search", json={"query": "qubits"})
-        r = resp.json()["results"][0]
-        assert {"chunk_id", "content", "score", "file_path", "source_type"} <= r.keys()
-
-    async def test_search_empty_query_rejected(self, client: AsyncClient) -> None:
-        resp = await client.post("/search", json={"query": ""})
-        assert resp.status_code == 422
-
-    async def test_search_top_k_too_large_rejected(self, client: AsyncClient) -> None:
-        resp = await client.post("/search", json={"query": "test", "top_k": 200})
-        assert resp.status_code == 422
-
-    async def test_status_returns_counts(self, client: AsyncClient) -> None:
-        resp = await client.get("/status")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["total_chunks"] > 0
-        assert data["total_documents"] == len(NOTES)
-
-    async def test_search_source_type_filter(self, client: AsyncClient) -> None:
-        resp = await client.post(
-            "/search",
-            json={"query": "quantum", "source_types": ["markdown"]},
-        )
-        for r in resp.json()["results"]:
-            assert r["source_type"] == "markdown"

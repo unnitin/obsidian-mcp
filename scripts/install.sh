@@ -33,5 +33,5 @@ fi
 echo ""
 echo "✓ Installation complete."
 echo ""
-echo "  Start backend:     bash scripts/start-backend.sh"
+echo "  Connect Claude:    see docs/mcp-setup.md"
 echo "  Run tests:         cd packages/backend && uv run pytest"

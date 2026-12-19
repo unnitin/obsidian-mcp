@@ -24,17 +24,6 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("vault_path", "VAULT_PATH", "OBSIDIAN_SEARCH_VAULT_PATH"),
     )
 
-    # Server
-    host: str = "127.0.0.1"
-    port: int = 51234
-
-    # Auth — a bearer token required on every HTTP route except /health.
-    # Optional while bound to loopback, where the OS is the boundary. Binding
-    # to any other interface (the Mac mini setup sets HOST=0.0.0.0) exposes
-    # note contents and file indexing to the whole network, so a token is
-    # mandatory there and the server refuses to start without one.
-    api_token: str | None = None
-
     # Embedding
     # BAAI/bge-small-en-v1.5 (~130 MB, 384 dims) is the default for low memory usage.
     # nomic-ai/nomic-embed-text-v1.5 (~1.5 GB, 768 dims) gives higher quality at the cost of RAM.
@@ -71,7 +60,7 @@ class Settings(BaseSettings):
     excluded_folders: list[str] = []
 
     # URL ingestion — private, loopback, and link-local targets are refused by
-    # default so /ingest/url cannot be pointed at the local network or at a
+    # default so the index_url tool cannot be pointed at the local network or a
     # cloud metadata endpoint. Enable for an intranet wiki you trust.
     allow_private_urls: bool = False
 
@@ -79,11 +68,6 @@ class Settings(BaseSettings):
     @classmethod
     def resolve_vault_path(cls, v: str | Path) -> Path:
         return Path(v)
-
-    @property
-    def is_loopback_host(self) -> bool:
-        """True if the configured host only accepts connections from this machine."""
-        return self.host in {"127.0.0.1", "::1", "localhost"}
 
     @property
     def db_dir(self) -> Path:

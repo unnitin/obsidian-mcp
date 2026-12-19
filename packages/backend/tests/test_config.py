@@ -8,14 +8,6 @@ from pydantic import ValidationError
 
 
 class TestSettingsDefaults:
-    def test_default_port(self) -> None:
-        s = Settings(vault_path="/tmp/vault")
-        assert s.port == 51234
-
-    def test_default_host(self) -> None:
-        s = Settings(vault_path="/tmp/vault")
-        assert s.host == "127.0.0.1"
-
     def test_default_model(self) -> None:
         s = Settings(vault_path="/tmp/vault")
         assert s.embedding_model == "BAAI/bge-small-en-v1.5"
@@ -78,11 +70,6 @@ class TestSettingsDbPath:
 
 
 class TestSettingsEnvOverride:
-    def test_port_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("OBSIDIAN_SEARCH_PORT", "9000")
-        s = Settings(vault_path="/tmp/vault")
-        assert s.port == 9000
-
     def test_vault_path_from_env(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.setenv("VAULT_PATH", str(tmp_path))
         s = Settings()  # type: ignore[call-arg]

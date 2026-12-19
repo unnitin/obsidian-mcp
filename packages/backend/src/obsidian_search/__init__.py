@@ -1,8 +1,7 @@
 """obsidian-search — semantic search over an Obsidian vault.
 
 The version is read from installed package metadata rather than hardcoded, so
-it cannot drift from pyproject.toml the way the FastAPI app version did (it
-advertised 0.1.0 through seven releases).
+it cannot drift from pyproject.toml.
 """
 
 from importlib.metadata import PackageNotFoundError

@@ -219,5 +219,5 @@ class TestWebChunkerRedirectValidation:
             ),
             pytest.raises(UrlNotAllowedError),
         ):
-            WebChunker(min_tokens=1).chunk("http://localhost:51234/status")
+            WebChunker(min_tokens=1).chunk("http://localhost:8080/admin")
         httpx_mock.get.assert_not_called()
