@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import threading
 import time
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
@@ -85,6 +86,7 @@ def _build_mcp_server(
     store: VectorStore,
     embedder: Embedder,
     pipeline: IndexingPipeline,
+    watcher: VaultWatcher | None = None,
 ) -> Any:  # noqa: ANN401
     """Construct and return the FastMCP server instance."""
     from fastmcp import FastMCP
@@ -377,15 +379,27 @@ def _build_mcp_server(
 
     @mcp.tool(title="Index status", annotations=read_only)
     def get_index_status() -> dict[str, Any]:
-        """Report how much of the vault is searchable and how fresh the index is.
+        """Report how much of the vault is searchable and whether indexing is still
+        catching up.
 
-        Use it when the user asks about the index, or to check whether indexing has
-        caught up when a search misses something saved moments ago. Returns the
-        number of documents and passages indexed, the index size in bytes, and when
-        anything was last indexed in Unix seconds. It doesn't list documents;
+        Use it when the user asks about the index, or when a search misses something
+        that should be there: right after the server starts it indexes in the
+        background, and searches see only what is done so far. Returns the numbers
+        of documents and passages indexed, the index size in bytes, when anything
+        was last indexed (Unix seconds), this machine's name, and the indexing
+        state ("indexing" with files done of total, or "watching" once current)
+        with any files that failed to index. It doesn't list documents;
         list_indexed_files does.
         """
-        return store.stats()
+        status: dict[str, Any] = {**store.stats(), "machine": settings.machine}
+        if watcher is not None:
+            status["indexing"] = {
+                "state": watcher.state,
+                "done": watcher.done,
+                "total": watcher.total,
+                "failed": [rel(p) for p in watcher.failed[:20]],
+            }
+        return status
 
     # ── Index maintenance ──────────────────────────────────────────────────
 
@@ -534,7 +548,13 @@ def main() -> None:
     logging.info("obsidian-search-mcp starting")
 
     settings = Settings()  # type: ignore[call-arg]  # vault_path read from env
-    settings.db_dir.mkdir(parents=True, exist_ok=True)
+    settings.machine_dir.mkdir(parents=True, exist_ok=True)
+    if settings.shared_db_path.exists():
+        logging.info(
+            "%s is the index from before each machine kept its own; once every Mac "
+            "runs this version it can be deleted",
+            settings.shared_db_path,
+        )
 
     # Load the model first — dims are derived from it, needed to initialize the store.
     embedder = Embedder(
@@ -556,15 +576,29 @@ def main() -> None:
 
     pipeline = IndexingPipeline(settings=settings, store=store, embedder=embedder)
     watcher = VaultWatcher(settings=settings, pipeline=pipeline)
-    watcher.start()
-    logging.info("VaultWatcher started")
+    # Index in the background: a first build takes minutes on a large vault, and
+    # the client would time out waiting. Searches meanwhile see what is done,
+    # and get_index_status reports the progress.
+    threading.Thread(target=_watch, args=(watcher,), name="vault-index", daemon=True).start()
 
-    mcp = _build_mcp_server(settings=settings, store=store, embedder=embedder, pipeline=pipeline)
+    mcp = _build_mcp_server(
+        settings=settings, store=store, embedder=embedder, pipeline=pipeline, watcher=watcher
+    )
     try:
         mcp.run(transport="stdio")
     finally:
         watcher.stop()
         store.close()
+
+
+def _watch(watcher: VaultWatcher) -> None:
+    import logging
+
+    try:
+        watcher.start()
+        logging.info("VaultWatcher started")
+    except Exception:
+        logging.exception("Indexing the vault failed; searches use the index as it is")
 
 
 if __name__ == "__main__":

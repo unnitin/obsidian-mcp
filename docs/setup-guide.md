@@ -44,15 +44,19 @@ search: *"What did I write about quantum entanglement?"*
 
 ## 4. iCloud sync notes
 
-The vector database is stored at `your-vault/.obsidian-search/semantic-search.db`.
+Each Mac keeps its own index at `your-vault/.obsidian-search/<mac>/semantic-search.db`,
+where `<mac>` is the computer's name (or `OBSIDIAN_SEARCH_MACHINE_NAME`). It
+lives with the vault and syncs with it, but only its own Mac ever writes it, so
+iCloud never has two versions of one file to reconcile. A Mac builds its index
+the first time its server starts, in the background: searches work at once and
+cover more of the vault as indexing proceeds (`get_index_status` shows how far
+it has got).
 
 It uses `journal_mode=DELETE`, not WAL, so the journal is removed at the end of
 every transaction and there is exactly one file to sync at rest — no `-wal` or
 `-shm` sidecars that iCloud could upload out of step with the `.db`.
 
-**Recommendation:** Each Mac should run its own server pointing at its own local
-copy of the vault (they will each re-embed on startup reconciliation if the
-mtime has changed). On a single machine it is safe to have more than one MCP
+On a single machine it is safe to have more than one MCP
 server running (Claude Desktop and Claude Code, say): they take an exclusive
 per-vault lock, so only the first one watches and reindexes. The others still
 answer searches and can write notes. The lock lives in `~/.cache/obsidian-search/`,
@@ -69,7 +73,8 @@ outside the vault, so two Macs sharing an iCloud vault each watch their own copy
 | Search returns no results | Vault not indexed | Wait for startup reconciliation to finish |
 | `ModuleNotFoundError: No module named 'sqlite_vec'` | Outdated install | Re-run `cd packages/backend && uv sync` |
 | Model download hangs | Slow internet | Wait; model is ~130 MB one-time |
-| iCloud sync conflicts on `.db` | Two Macs indexing the same vault at once | Quit Claude Desktop on one of them |
+| Search misses notes right after starting | Indexing still running in the background | Check `get_index_status`; wait for `watching` |
+| A `semantic-search.db` directly in `.obsidian-search/` | The shared index from before 0.6 | Delete it once every Mac runs this version |
 
 ---
 

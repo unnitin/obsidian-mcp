@@ -62,7 +62,7 @@ class TestSettingsVaultPath:
 class TestSettingsDbPath:
     def test_db_path_inside_vault(self, tmp_path: Path) -> None:
         s = Settings(vault_path=str(tmp_path))
-        assert s.db_path == tmp_path / ".obsidian-search" / "semantic-search.db"
+        assert s.db_path == tmp_path / ".obsidian-search" / s.machine / "semantic-search.db"
 
     def test_db_dir_inside_vault(self, tmp_path: Path) -> None:
         s = Settings(vault_path=str(tmp_path))

@@ -99,7 +99,7 @@ resident memory from ~1.5 GB to ~130 MB. Task prefixes are per-model — see
 ### Vector Store: `sqlite-vec` (single `.db` file)
 - **iCloud-safe**: single file syncs atomically; no companion WAL/SHM files
 - Config: `PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL`
-- Stored at: `{vault}/.obsidian-search/semantic-search.db`
+- Stored at: `{vault}/.obsidian-search/<mac>/semantic-search.db`, one per Mac
 - Rejected: LanceDB (directory-based, commit locking), ChromaDB (mixed files)
 
 ### Schema

@@ -119,6 +119,16 @@ class Settings(BaseSettings):
 
     @property
     def db_path(self) -> Path:
+        """This machine's index, in its own folder inside the vault.
+
+        Each Mac builds and writes only its own index, so two machines never
+        write one synced file, while the index still lives with the vault.
+        """
+        return self.machine_dir / "semantic-search.db"
+
+    @property
+    def shared_db_path(self) -> Path:
+        """Where every machine kept one index before 0.6; no longer used."""
         return self.db_dir / "semantic-search.db"
 
     def relative_path(self, file_path: str) -> str:

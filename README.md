@@ -10,7 +10,7 @@ Semantic search for your Obsidian vault. Index notes, PDFs, and web pages — th
 |---|---|
 | **Semantic search** | Find notes by meaning, not just keywords. Ask "what did I write about attention mechanisms?" and get the right notes back. |
 | **MCP server** | Claude (and any MCP-compatible LLM) can search your vault, read notes, create and append notes, and index new URLs on your behalf. |
-| **iCloud sync** | The vector database is a single SQLite file stored inside your vault — it syncs automatically across all your Macs. |
+| **iCloud sync** | Each Mac keeps its own index, a single SQLite file in its own folder inside the vault — synced with the vault, and never written by two Macs. |
 | **Fully local** | Embeddings run on-device via Apple MPS (Apple Silicon). No API keys, no data leaving your machine. |
 | **Auto-reindex** | A file watcher detects changes as you write and incrementally updates the index in the background. |
 
@@ -22,7 +22,7 @@ Semantic search for your Obsidian vault. Index notes, PDFs, and web pages — th
 ┌─────────────────────────────────────────────────────────┐
 │                 Obsidian Vault (iCloud)                  │
 │  ├── Notes/*.md                                          │
-│  └── .obsidian-search/semantic-search.db  ← vectors      │
+│  └── .obsidian-search/<mac>/semantic-search.db  ← index  │
 └─────────────────────────────────────────────────────────┘
                     ▲ reads / writes
                     │
@@ -68,7 +68,8 @@ See [`docs/userflows.md`](docs/userflows.md) for detailed Mermaid diagrams of ev
 ### Vector storage
 
 - `sqlite-vec` and an FTS5 keyword index — one `.db` file, no companion WAL/SHM files, safe for iCloud sync
-- Stored at `{vault}/.obsidian-search/semantic-search.db`
+- Stored at `{vault}/.obsidian-search/<mac>/semantic-search.db`: one per Mac, so two Macs never write the same synced file
+- Indexing runs in the background when the server starts; `get_index_status` shows its progress and any files that failed
 - Incremental updates: mtime-based deduplication skips unchanged chunks
 
 ---

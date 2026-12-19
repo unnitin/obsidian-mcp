@@ -47,6 +47,17 @@ All notable changes to obsidian-mcp are documented here.
   never split. Chunks are now measured with the model's own tokenizer and capped
   at what it reads, splitting by sentence, then line, then word.
 
+### Changed — where the index lives, and startup
+
+- **Each Mac keeps its own index**, at `.obsidian-search/<mac>/semantic-search.db`
+  inside the vault (`<mac>` is the computer's name, or
+  `OBSIDIAN_SEARCH_MACHINE_NAME`). It syncs with the vault, but only its own
+  Mac writes it, so iCloud never reconciles two versions of one database.
+- **Indexing at startup runs in the background**, so the client connects at
+  once instead of waiting minutes on a first build. `get_index_status` reports
+  the machine, the state (`indexing` with files done of total, then
+  `watching`) and files that failed to index.
+
 ### Changed — search
 
 - **Every chunk starts with its note's place in the vault**, "Folder / Sub /
@@ -102,10 +113,11 @@ Measured with `obsidian-search-eval` on a 268-note vault and 22 questions
 
 ### Migration
 
-- **Rebuild the index.** Chunks are now built differently, which is recorded in
-  the index profile; the server refuses to start on an index built before and
-  says which file to delete. Delete `.obsidian-search/semantic-search.db` in the
-  vault and it is rebuilt on the next start.
+- **Nothing to rebuild by hand.** Each Mac builds a new index in its own folder
+  the first time this version starts, in the background, and never opens the
+  old shared `.obsidian-search/semantic-search.db`. Delete that file once every
+  Mac runs this version. (Chunks are also built differently now, which the
+  index profile records: an index built the old way is refused, never mixed.)
 - **Remove `OBSIDIAN_SEARCH_HOST`, `OBSIDIAN_SEARCH_PORT` and
   `OBSIDIAN_SEARCH_API_TOKEN` from any `.env` file.** An `OBSIDIAN_SEARCH_` entry
   in `.env` that isn't a setting stops the server at startup. Set as environment
