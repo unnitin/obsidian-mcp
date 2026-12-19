@@ -80,14 +80,9 @@ jobs:
 
             ## Installation
 
-            **Backend** — install the Python wheel:
-            ```bash
-            pip install obsidian-search-*.whl
-            VAULT_PATH=/path/to/vault obsidian-search-api
-            ```
-
-            **Claude Desktop (MCP)** — see `docs/mcp-setup.md` for the
-            `claude_desktop_config.json` entry that runs `obsidian-search-mcp`.
+            Install the Python wheel (`pip install obsidian-search-*.whl`),
+            then see `docs/mcp-setup.md` for the `claude_desktop_config.json`
+            entry that runs `obsidian-search-mcp`.
           files: release-assets/*
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}

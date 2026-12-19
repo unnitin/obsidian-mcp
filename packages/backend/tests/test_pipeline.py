@@ -113,7 +113,7 @@ class TestIndexFileMtime:
 
 
 class TestIterVaultFiles:
-    """Reconciliation and /reindex must agree on what belongs in the index."""
+    """Which files belong in the index."""
 
     def test_yields_markdown_and_pdf(self, tmp_path: Path) -> None:
         (tmp_path / "note.md").write_text("# Note")

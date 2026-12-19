@@ -18,8 +18,8 @@ INDEXABLE_SUFFIXES = (".md", ".pdf")
 def iter_vault_files(settings: Settings) -> Iterator[Path]:
     """Yield every indexable file in the vault, skipping ignored paths.
 
-    Single definition shared by startup reconciliation and the /reindex job so
-    the two cannot disagree about which files belong in the index.
+    The one definition of which files belong in the index, used by the
+    watcher's startup reconciliation.
     """
     for suffix in INDEXABLE_SUFFIXES:
         for path in settings.vault_path.rglob(f"*{suffix}"):

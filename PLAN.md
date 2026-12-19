@@ -1,8 +1,9 @@
 # Plan: Obsidian Semantic Search — Chunking, Indexing & MCP Server
 
 > **Status note.** This was the original build plan, updated in place. The
-> Obsidian plugin it originally described has been removed: MCP is the only
-> client surface, and the vault is reached by reading and writing files on disk.
+> Obsidian plugin it originally described has been removed, and so has the HTTP
+> API (FastAPI on port 51234): MCP is the only client surface, and the vault is
+> reached by reading and writing files on disk.
 
 ## Context
 
@@ -32,7 +33,6 @@ This is a greenfield project in `/Users/nitinsrivastava/Documents/obsidian-mcp` 
 ┌────────┴───────────────────────────────────────────────┐
 │              Python Backend (local process)             │
 │  FastMCP server (stdio)       ←──── Claude Desktop     │
-│  FastAPI server (port 51234)  ←──── local scripts      │
 │                                                        │
 │  Pipeline: Chunker → Embedder → sqlite-vec store       │
 │  Watcher:  watchdog FSEvents → incremental reindex     │
@@ -55,7 +55,7 @@ obsidian-mcp/
 │   │   ├── pyproject.toml
 │   │   ├── uv.lock
 │   │   └── src/obsidian_search/
-│   │       ├── config.py            # pydantic-settings: vault_path, port, model
+│   │       ├── config.py            # pydantic-settings: vault_path, model
 │   │       ├── models.py            # pydantic: Chunk, SearchResult, IndexStatus
 │   │       ├── ingestion/
 │   │       │   ├── chunker_markdown.py  # header-hierarchy chunking
@@ -72,17 +72,12 @@ obsidian-mcp/
 │   │       │   └── reranker.py          # CrossEncoder ms-marco-MiniLM-L-6-v2
 │   │       ├── watcher/
 │   │       │   └── vault_watcher.py     # watchdog FSEventsObserver
-│   │       ├── api/
-│   │       │   ├── server.py            # FastAPI app factory + lifespan
-│   │       │   ├── routes_search.py     # /search, /status, /reindex
-│   │       │   └── routes_ingest.py     # /ingest/url, /ingest/pdf
 │   │       └── mcp/
 │   │           └── server.py            # FastMCP tools
 │   │
 │
 └── scripts/
-    ├── install.sh               # bootstraps uv + pre-commit
-    └── start-backend.sh         # launches uvicorn + MCP server
+    └── install.sh               # bootstraps uv + pre-commit
 ```
 
 ---
@@ -214,23 +209,6 @@ Claude Desktop config (`claude_desktop_config.json`):
 
 ---
 
-## FastAPI Server (port 51234)
-
-| Method | Endpoint | Purpose |
-|--------|----------|---------|
-| GET | `/health` | Backend liveness check |
-| POST | `/search` | `{query, top_k, source_types?, tags?}` |
-| POST | `/ingest/url` | `{url, tags?}` |
-| POST | `/ingest/pdf` | `{file_path}` |
-| GET | `/status` | Index stats + watcher status |
-| POST | `/reindex` | Full vault reindex (async background) |
-| GET | `/reindex/{job_id}` | Reindex progress |
-| DELETE | `/index/document` | `{file_path}` remove document |
-
-CORS: none — the HTTP API has no browser client.
-
----
-
 ## Vault Writes (replaces the plugin)
 
 **`vault/writer.py`** — `VaultWriter`, additive only:
@@ -270,7 +248,6 @@ disk (see below).
 | `trafilatura` | Web page content extraction |
 | `python-frontmatter` | Parse Obsidian YAML frontmatter |
 | `httpx` | Async HTTP client |
-| `fastapi` + `uvicorn` | API server |
 | `fastmcp` | MCP server (stdio transport) |
 | `watchdog` | FSEvents file watcher |
 | `pydantic-settings` | Config from env vars |
@@ -300,7 +277,7 @@ disk (see below).
 ## Verification
 
 1. **Unit tests**: `pytest packages/backend/tests/` — chunker correctness, store CRUD, search pipeline
-2. **Integration**: Start backend, POST `/ingest/url` with a real URL, verify chunks in DB, call `/search`
+2. **Integration**: ask Claude to `index_url` a real URL, verify chunks in DB, then `search_notes`
 3. **MCP**: Add to Claude Desktop config, ask Claude to `search_notes("quantum computing")`
 4. **Writes**: ask Claude to create a note, confirm it lands in the vault and is
    immediately searchable

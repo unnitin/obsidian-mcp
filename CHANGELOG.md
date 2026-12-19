@@ -4,6 +4,31 @@ All notable changes to obsidian-mcp are documented here.
 
 ---
 
+## [Unreleased]
+
+### Removed
+
+- **The HTTP API.** `obsidian-search-api` (FastAPI on port 51234) is gone, with
+  everything that existed only for it: the `/search`, `/status`, `/health`,
+  `/ingest/*`, `/reindex` and `/index/document` routes, the bearer token, the
+  `OBSIDIAN_SEARCH_HOST`, `_PORT` and `_API_TOKEN` settings,
+  `scripts/start-backend.sh`, `docs/server-hosting.md`, and the `fastapi`
+  dependency. MCP is the only way in. The MCP server already runs its own file
+  watcher, and its startup reconciliation catches up on anything that changed
+  while it wasn't running. The docs now show reaching a Mac mini's vault from
+  another Mac by having Claude Desktop start the server over SSH.
+
+### Migration
+
+- **Remove `OBSIDIAN_SEARCH_HOST`, `OBSIDIAN_SEARCH_PORT` and
+  `OBSIDIAN_SEARCH_API_TOKEN` from any `.env` file.** An `OBSIDIAN_SEARCH_` entry
+  in `.env` that isn't a setting stops the server at startup. Set as environment
+  variables, they are ignored.
+- **Unload any launchd job or systemd service that ran `obsidian-search-api`.**
+  The command no longer exists, so the job would fail and restart forever.
+
+---
+
 ## [0.5.0] — 2026-09-04
 
 Sixteen PRs (#24–#39) from a full review of the codebase. Two changes need

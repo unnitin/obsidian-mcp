@@ -1,6 +1,6 @@
 """Validation for caller-supplied URLs before we fetch them.
 
-``/ingest/url`` and the ``index_url`` MCP tool fetch a URL and make the result
+The ``index_url`` MCP tool fetches a URL and makes the result
 searchable, which turns the backend into a fetch-on-demand proxy running inside
 the user's network. Without a check, "index this article for me" can be pointed
 at a router admin page, a cloud metadata endpoint, or another service on

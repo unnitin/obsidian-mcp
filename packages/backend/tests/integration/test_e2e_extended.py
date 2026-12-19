@@ -9,11 +9,9 @@ Mocked externals (no network, no model download, no GPU):
 
 Every test exercises a real path through the code:
   markdown → chunk → embed → sqlite-vec → search
-  url      → httpx → trafilatura → chunk → embed → store → HTTP /search
-  pdf      → pymupdf4llm → chunk → embed → store → HTTP /search
+  url      → httpx → trafilatura → chunk → embed → store → search
+  pdf      → pymupdf4llm → chunk → embed → store → search
   MCP tool → searcher → store
-  /reindex → background thread → pipeline → store
-  /ingest/file → pipeline → store → /search
   watcher callback → pipeline → store
 """
 
@@ -25,8 +23,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
-from obsidian_search.api.server import create_app
 from obsidian_search.config import Settings
 from obsidian_search.embedding.embedder import Embedder
 from obsidian_search.ingestion.pipeline import IndexingPipeline
@@ -199,31 +195,6 @@ def indexed_vault(pipeline: IndexingPipeline, vault: Path) -> IndexingPipeline:
     for rel in NOTES:
         pipeline.index_file(vault / rel)
     return pipeline
-
-
-@pytest.fixture()
-def client(
-    settings: Settings,
-    store: VectorStore,
-    embedder: Embedder,
-) -> TestClient:
-    """HTTP client with an empty store — for testing ingest routes."""
-    pipeline = IndexingPipeline(settings=settings, store=store, embedder=embedder)
-    app = create_app(settings=settings, store=store, embedder=embedder, pipeline=pipeline)
-    return TestClient(app, raise_server_exceptions=True)
-
-
-@pytest.fixture()
-def indexed_client(
-    settings: Settings,
-    store: VectorStore,
-    embedder: Embedder,
-    indexed_vault: IndexingPipeline,
-) -> TestClient:
-    """HTTP client with all sample notes pre-indexed — for testing search routes."""
-    pipeline = IndexingPipeline(settings=settings, store=store, embedder=embedder)
-    app = create_app(settings=settings, store=store, embedder=embedder, pipeline=pipeline)
-    return TestClient(app, raise_server_exceptions=True)
 
 
 # ── Markdown ingest flow ──────────────────────────────────────────────────────
@@ -486,119 +457,6 @@ class TestPdfIngestFlow:
         with mock.patch("pymupdf4llm.to_markdown", side_effect=Exception("invalid pdf")):
             result = pipeline.index_file(pdf)
         assert result.chunks_added == 0
-
-
-# ── HTTP API — ingest routes e2e ──────────────────────────────────────────────
-
-
-class TestHTTPIngestRoutes:
-    def test_ingest_file_route_indexes_note(self, client: TestClient, vault: Path) -> None:
-        note = vault / "Science/Quantum.md"
-        resp = client.post("/ingest/file", json={"file_path": str(note)})
-        assert resp.status_code == 200
-        assert resp.json()["chunks_added"] > 0
-
-    def test_ingest_file_404_on_missing(self, client: TestClient, tmp_path: Path) -> None:
-        resp = client.post("/ingest/file", json={"file_path": str(tmp_path / "ghost.md")})
-        assert resp.status_code == 404
-
-    def test_ingest_file_403_outside_vault(self, client: TestClient) -> None:
-        resp = client.post("/ingest/file", json={"file_path": "/no/such/file.md"})
-        assert resp.status_code == 403
-
-    def test_ingest_file_422_on_non_md(self, client: TestClient, tmp_path: Path) -> None:
-        txt = tmp_path / "readme.txt"
-        txt.write_text("hello")
-        resp = client.post("/ingest/file", json={"file_path": str(txt)})
-        assert resp.status_code == 422
-
-    def test_ingest_url_route(self, client: TestClient) -> None:
-        fake_resp = mock.MagicMock()
-        fake_resp.text = FAKE_HTML
-        fake_resp.raise_for_status = mock.MagicMock()
-        with (
-            mock.patch("httpx.get", return_value=fake_resp),
-            mock.patch("trafilatura.extract", return_value=FAKE_WEB_TEXT),
-        ):
-            resp = client.post("/ingest/url", json={"url": "https://example.com/neural-networks"})
-        assert resp.status_code == 200
-        assert resp.json()["chunks_added"] > 0
-
-    def test_ingest_url_failed_returns_422(self, client: TestClient) -> None:
-        with mock.patch("httpx.get", side_effect=Exception("timeout")):
-            resp = client.post("/ingest/url", json={"url": "https://unreachable.invalid/"})
-        assert resp.status_code == 422
-
-    def test_ingest_pdf_route(self, client: TestClient, tmp_path: Path) -> None:
-        pdf = tmp_path / "paper.pdf"
-        pdf.write_bytes(b"%PDF-1.4 fake")
-        with mock.patch("pymupdf4llm.to_markdown", return_value=FAKE_PDF_PAGES):
-            resp = client.post("/ingest/pdf", json={"file_path": str(pdf)})
-        assert resp.status_code == 200
-        assert resp.json()["chunks_added"] > 0
-
-    def test_remove_document_route(self, client: TestClient, vault: Path) -> None:
-        note = vault / "Science/Quantum.md"
-        # First index it via HTTP
-        client.post("/ingest/file", json={"file_path": str(note)})
-        # Then remove
-        resp = client.request("DELETE", "/index/document", json={"file_path": str(note)})
-        assert resp.status_code == 200
-        assert resp.json()["chunks_removed"] > 0
-
-    def test_search_after_ingest_via_http(self, client: TestClient, vault: Path) -> None:
-        note = vault / "Science/Quantum.md"
-        client.post("/ingest/file", json={"file_path": str(note)})
-        resp = client.post("/search", json={"query": "qubits superposition quantum", "top_k": 5})
-        assert resp.status_code == 200
-        results = resp.json()["results"]
-        assert results
-        assert any("Quantum" in r["file_path"] for r in results)
-
-
-# ── HTTP API — reindex route e2e ──────────────────────────────────────────────
-
-
-class TestReindexRouteE2E:
-    def test_reindex_all_vault_notes(self, client: TestClient) -> None:
-        resp = client.post("/reindex")
-        assert resp.status_code == 202
-        job_id = resp.json()["job_id"]
-        # Poll for completion
-        for _ in range(30):
-            status_resp = client.get(f"/reindex/{job_id}")
-            if status_resp.json()["status"] != "running":
-                break
-            time.sleep(0.1)
-        body = status_resp.json()
-        assert body["status"] == "completed"
-        assert body["files_done"] == len(NOTES)
-
-    def test_reindex_counts_chunks(self, client: TestClient) -> None:
-        resp = client.post("/reindex")
-        job_id = resp.json()["job_id"]
-        for _ in range(30):
-            status_resp = client.get(f"/reindex/{job_id}")
-            if status_resp.json()["status"] != "running":
-                break
-            time.sleep(0.1)
-        assert status_resp.json()["chunks_added"] > 0
-
-    def test_unknown_job_id_returns_404(self, client: TestClient) -> None:
-        resp = client.get("/reindex/does-not-exist")
-        assert resp.status_code == 404
-
-    def test_search_works_after_reindex(self, client: TestClient) -> None:
-        start = client.post("/reindex")
-        job_id = start.json()["job_id"]
-        for _ in range(30):
-            s = client.get(f"/reindex/{job_id}")
-            if s.json()["status"] != "running":
-                break
-            time.sleep(0.1)
-        resp = client.post("/search", json={"query": "pasta carbonara guanciale", "top_k": 5})
-        assert resp.status_code == 200
-        assert resp.json()["results"]
 
 
 # ── MCP tools e2e ─────────────────────────────────────────────────────────────

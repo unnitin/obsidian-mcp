@@ -21,58 +21,28 @@ This installs Python backend dependencies via `uv` and pre-commit hooks.
 
 ---
 
-## 2. Start the backend server
+## 2. Connect Claude Desktop
 
-```bash
-VAULT_PATH="/path/to/your/obsidian/vault" bash scripts/start-backend.sh
-```
-
-The server starts at `http://127.0.0.1:51234`.  On first run it downloads the
+See [mcp-setup.md](./mcp-setup.md). There is no separate server to start:
+Claude Desktop starts the MCP server. On its first start it downloads the
 `bge-small-en-v1.5` embedding model (~130 MB, one-time only) into
 `~/.cache/huggingface` — this is not stored in the vault.
 
-**Environment variables** (can also be set in a `.env` file):
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `VAULT_PATH` | *(required)* | Absolute path to your Obsidian vault |
-| `OBSIDIAN_SEARCH_PORT` | `51234` | Server listen port |
-| `OBSIDIAN_SEARCH_HOST` | `127.0.0.1` | Bind address |
-| `OBSIDIAN_SEARCH_API_TOKEN` | *(none)* | Bearer token for every route except `/health`; required when `HOST` is not loopback |
-| `OBSIDIAN_SEARCH_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | HuggingFace model ID |
-
-The backend automatically indexes your vault on startup and watches for file
-changes, reindexing modified notes within 2 seconds.
+The server indexes your vault on startup and, while it runs, watches for file
+changes, reindexing modified notes within 2 seconds. Settings are listed under
+[Environment variables](#6-environment-variables).
 
 ---
 
-## 3. Running the MCP server (for Claude Desktop)
+## 3. Verifying the installation
 
-See [mcp-setup.md](./mcp-setup.md).
-
----
-
-## 4. Verifying the installation
-
-```bash
-# Check server is running
-curl http://127.0.0.1:51234/health
-# → {"status":"ok"}
-# /health is the only unauthenticated route, and says nothing about the vault.
-
-# Check index stats
-curl http://127.0.0.1:51234/status
-# → {"total_chunks":1234,"total_documents":89,...}
-
-# Run a search
-curl -s -X POST http://127.0.0.1:51234/search \
-  -H "Content-Type: application/json" \
-  -d '{"query":"quantum entanglement","top_k":3}' | python3 -m json.tool
-```
+Ask Claude: *"How many documents are in my vault index?"* It answers with the
+`get_index_status` tool (total chunks, documents, last indexed time). Then try a
+search: *"What did I write about quantum entanglement?"*
 
 ---
 
-## 5. iCloud sync notes
+## 4. iCloud sync notes
 
 The vector database is stored at `your-vault/.obsidian-search/semantic-search.db`.
 
@@ -80,15 +50,18 @@ It uses `journal_mode=DELETE`, not WAL, so the journal is removed at the end of
 every transaction and there is exactly one file to sync at rest — no `-wal` or
 `-shm` sidecars that iCloud could upload out of step with the `.db`.
 
-**Recommendation:** Each Mac should run its own backend instance pointing at its
-own local copy of the vault (they will each re-embed on startup reconciliation
-if the mtime has changed). On a single machine it is safe to have both the API
-and the MCP server running: they take a per-vault lock, so only one of them
-watches and reindexes.
+**Recommendation:** Each Mac should run its own server pointing at its own local
+copy of the vault (they will each re-embed on startup reconciliation if the
+mtime has changed). On a single machine it is safe to have more than one MCP
+server running (Claude Desktop and Claude Code, say): they take an exclusive
+per-vault lock, so only the first one watches and reindexes. The others still
+answer searches and can write notes. The lock lives in `~/.cache/obsidian-search/`,
+keyed by a hash of the resolved vault path; it is per-machine and deliberately
+outside the vault, so two Macs sharing an iCloud vault each watch their own copy.
 
 ---
 
-## 6. Troubleshooting
+## 5. Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---------|-------------|-----|
@@ -96,4 +69,56 @@ watches and reindexes.
 | Search returns no results | Vault not indexed | Wait for startup reconciliation to finish |
 | `ModuleNotFoundError: No module named 'sqlite_vec'` | Outdated install | Re-run `cd packages/backend && uv sync` |
 | Model download hangs | Slow internet | Wait; model is ~130 MB one-time |
-| iCloud sync conflicts on `.db` | Two backends running simultaneously | Stop one instance |
+| iCloud sync conflicts on `.db` | Two Macs indexing the same vault at once | Quit Claude Desktop on one of them |
+
+---
+
+## 6. Environment variables
+
+Set them in the `env` block of the Claude Desktop config, or in a `.env` file in
+the directory the server starts in. `VAULT_PATH` may also be written
+`OBSIDIAN_SEARCH_VAULT_PATH`; every other setting needs the `OBSIDIAN_SEARCH_`
+prefix.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `VAULT_PATH` | *(required)* | Absolute path to your Obsidian vault |
+| `OBSIDIAN_SEARCH_ALLOW_PRIVATE_URLS` | `false` | Let `index_url` fetch private/loopback/link-local addresses |
+| `OBSIDIAN_SEARCH_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | HuggingFace model ID (~130 MB, 384 dims) |
+| `OBSIDIAN_SEARCH_DEVICE` | `cpu` | Torch device for the embedder and the reranker |
+| `OBSIDIAN_SEARCH_EMBEDDING_BATCH_SIZE` | `32` | Texts per model batch; also sizes the indexing transaction (×8) |
+| `OBSIDIAN_SEARCH_CHUNK_MAX_TOKENS` | `512` | Max tokens per chunk |
+| `OBSIDIAN_SEARCH_CHUNK_MIN_TOKENS` | `64` | Min tokens (smaller chunks are merged) |
+| `OBSIDIAN_SEARCH_CHUNK_OVERLAP_TOKENS` | `50` | Token overlap between chunks |
+| `OBSIDIAN_SEARCH_DEFAULT_TOP_K` | `10` | Result count when a caller omits `top_k` |
+| `OBSIDIAN_SEARCH_RERANK_CANDIDATES` | `50` | ANN candidates fetched before filtering/reranking |
+| `OBSIDIAN_SEARCH_RERANKER_ENABLED` | `false` | Enable the cross-encoder reranker |
+| `OBSIDIAN_SEARCH_RERANKER_MODEL` | `BAAI/bge-reranker-base` | Cross-encoder model ID |
+| `OBSIDIAN_SEARCH_WATCHER_DEBOUNCE_SECONDS` | `2.0` | File change debounce delay |
+| `OBSIDIAN_SEARCH_EXCLUDED_FOLDERS` | `[]` | JSON array of folder names to skip |
+
+**Example `.env` file:**
+```dotenv
+# iCloud vault (note: path contains a space — no quotes needed in .env files)
+VAULT_PATH=/Users/yourname/Library/Mobile Documents/iCloud~md~obsidian/Documents/YourVaultName
+OBSIDIAN_SEARCH_EXCLUDED_FOLDERS=["Templates","Archive","Attachments"]
+```
+
+An `OBSIDIAN_SEARCH_` entry in `.env` that isn't a setting stops the server at
+startup, so remove `OBSIDIAN_SEARCH_HOST`, `_PORT` and `_API_TOKEN` if an older
+`.env` still has them.
+
+---
+
+## 7. Performance tuning
+
+Settings are shown without their `OBSIDIAN_SEARCH_` prefix.
+
+| Scenario | Recommendation |
+|----------|---------------|
+| Large vault (> 10k notes) | Increase `EMBEDDING_BATCH_SIZE` to 64 |
+| Slow search responses | Decrease `RERANK_CANDIDATES` to 20 |
+| Very long notes | Decrease `CHUNK_MAX_TOKENS` to 256 |
+| Poor recall on short notes | Decrease `CHUNK_MIN_TOKENS` to 32 |
+| Filtered searches feel slow | Expected: a rare `source_types`/`tags` filter widens the ANN search until enough results survive |
+| Apple Silicon (M1/M2/M3) | Both models run on **CPU by default**, deliberately — MPS maps model weights into both CPU and GPU address space, costing ~1 GB per model. Set `DEVICE=mps` only if you want that trade |

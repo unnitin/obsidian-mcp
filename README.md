@@ -29,7 +29,6 @@ Semantic search for your Obsidian vault. Index notes, PDFs, and web pages — th
 ┌───────────────────┴─────────────────────────────────────┐
 │             Python Backend  (local process)              │
 │  FastMCP  stdio   ◄─── Claude Desktop / LLMs             │
-│  FastAPI  :51234  ◄─── local scripts (optional)          │
 │                                                          │
 │  bge-small-en-v1.5  (sentence-transformers, CPU)         │
 │  file watcher — incremental reindex on save              │
@@ -74,9 +73,9 @@ See [`docs/userflows.md`](docs/userflows.md) for detailed Mermaid diagrams of ev
 ```
 obsidian-mcp/
 ├── packages/
-│   └── backend/                  # Python — FastMCP + FastAPI server
+│   └── backend/                  # Python — FastMCP server
 │       └── src/obsidian_search/
-│           ├── config.py         # pydantic-settings (VAULT_PATH, port, …)
+│           ├── config.py         # pydantic-settings (VAULT_PATH, model, …)
 │           ├── models.py         # Chunk, SearchResult, WriteResult, …
 │           ├── ingestion/        # chunker_markdown, chunker_pdf, chunker_web
 │           ├── embedding/        # embedding model singleton
@@ -84,7 +83,6 @@ obsidian-mcp/
 │           ├── search/           # searcher + optional cross-encoder reranker
 │           ├── vault/            # note writes (create / append)
 │           ├── watcher/          # watchdog FSEventsObserver
-│           ├── api/              # FastAPI routes (/search, /ingest/*, /status)
 │           └── mcp/              # FastMCP tools for Claude
 ├── docs/
 │   ├── userflows.md              # Mermaid diagrams for all user flows
@@ -136,150 +134,7 @@ VAULT_PATH=/Users/yourname/Library/Mobile Documents/iCloud~md~obsidian/Documents
 
 The backend reads this folder directly from your local iCloud Drive cache — macOS keeps it in sync automatically. No special iCloud configuration is needed.
 
-### 3. Start the backend
-
-The backend is a **local Python process** that runs on the same Mac as your vault (or a Mac mini on your local network). It is not a cloud service.
-
-```bash
-./scripts/start-backend.sh
-```
-
-This starts:
-- **FastAPI server** on `http://127.0.0.1:51234` for local scripts (optional — the MCP server runs standalone)
-- **File watcher** monitoring your vault for changes and updating the index incrementally
-
-> Run either the API server or the MCP server, not both against the same vault —
-> each starts its own file watcher and writes to the same index.
-
-### Running on a Mac mini (always-on server)
-
-A Mac mini makes an ideal always-on host for this server. The backend process runs **on the Mac mini**, reads the vault from the Mac mini's local iCloud Drive folder (which macOS keeps in sync), and exposes the search API over your local network. Nothing leaves your home network.
-
-#### iCloud vault path
-
-Obsidian iCloud vaults are stored in a macOS-managed folder with a space in the path. Find yours:
-
-```bash
-ls "$HOME/Library/Mobile Documents/iCloud~md~obsidian/Documents/"
-```
-
-Your vault path will be:
-
-```
-/Users/yourname/Library/Mobile Documents/iCloud~md~obsidian/Documents/YourVaultName
-```
-
-Always wrap this path in double quotes in shell commands.
-
-#### Prevent the Mac mini from sleeping
-
-The server process stops if the machine sleeps. Open **System Settings → Energy → Power Adapter** and set:
-
-- **"Prevent automatic sleeping when the display is off"** → On
-- **"Wake for network access"** → On (optional, for Wake-on-LAN)
-
-Or apply the setting from the terminal:
-
-```bash
-sudo pmset -c sleep 0 disksleep 0
-```
-
-#### Auto-start with launchd
-
-Create `~/Library/LaunchAgents/com.obsidian-search.backend.plist`:
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.obsidian-search.backend</string>
-
-  <key>ProgramArguments</key>
-  <array>
-    <string>/Users/yourname/.local/bin/uv</string>
-    <string>run</string>
-    <string>--project</string>
-    <string>/Users/yourname/obsidian-mcp/packages/backend</string>
-    <string>obsidian-search-api</string>
-  </array>
-
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>VAULT_PATH</key>
-    <string>/Users/yourname/Library/Mobile Documents/iCloud~md~obsidian/Documents/YourVaultName</string>
-    <key>HOME</key>
-    <string>/Users/yourname</string>
-    <key>OBSIDIAN_SEARCH_HOST</key>
-    <string>0.0.0.0</string>
-    <!-- Required: listening beyond loopback without a token would expose note
-         contents and file indexing to the whole network, so the server exits
-         at startup if this is missing. Generate one with:
-         python -c 'import secrets; print(secrets.token_urlsafe(32))' -->
-    <key>OBSIDIAN_SEARCH_API_TOKEN</key>
-    <string>paste-your-generated-token-here</string>
-  </dict>
-
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-
-  <key>StandardOutPath</key>
-  <string>/tmp/obsidian-search.log</string>
-  <key>StandardErrorPath</key>
-  <string>/tmp/obsidian-search.err</string>
-</dict>
-</plist>
-```
-
-Replace `yourname` and the vault name, then load it:
-
-```bash
-launchctl load ~/Library/LaunchAgents/com.obsidian-search.backend.plist
-```
-
-Check it started:
-
-```bash
-launchctl list | grep obsidian-search
-curl http://localhost:51234/health
-tail -f /tmp/obsidian-search.log
-```
-
-#### Access from other Macs on your network
-
-Setting `OBSIDIAN_SEARCH_HOST=0.0.0.0` (shown in the plist above) makes the server listen on all interfaces. **This requires an API token** — the server refuses to start on a non-loopback host without one, because the API can read note contents and index files:
-
-```bash
-python -c 'import secrets; print(secrets.token_urlsafe(32))'
-# put the result in OBSIDIAN_SEARCH_API_TOKEN, then send it on every request:
-curl -H "Authorization: Bearer $TOKEN" http://192.168.1.42:51234/status
-```
-
-You also need to allow the port through the macOS firewall:
-
-1. Open **System Settings → Network → Firewall → Options**
-2. Click **+**, navigate to `/Users/yourname/.venv/bin/uvicorn`, and set it to **Allow incoming connections**
-
-On your other Mac, use the Mac mini's local IP instead of `127.0.0.1`:
-
-```bash
-# Find the Mac mini's IP
-# On the Mac mini:
-ipconfig getifaddr en0
-
-# Reach it from your other Mac at:
-# http://192.168.x.x:51234
-```
-
-Point local clients at `http://192.168.x.x:51234` instead of `127.0.0.1`.
-
----
-
-### 4. Connect Claude Desktop
+### 3. Connect Claude Desktop
 
 Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
@@ -302,6 +157,77 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 ```
 
 Restart Claude Desktop. You'll see the 🔌 icon indicating the MCP server is connected.
+
+There is no separate server to start: Claude Desktop starts the MCP server, a
+**local Python process** on the same Mac as your vault. The first start downloads
+the embedding model (~130 MB, one-time) and indexes your vault. While it runs, a
+file watcher keeps the index up to date; the next start catches up on anything
+that changed in between.
+
+### Using a Mac mini as the host
+
+The vault and the index can live on a Mac mini that stays on, with Claude
+Desktop on another Mac starting the MCP server there over SSH. The server reads
+the vault from the Mac mini's local iCloud Drive folder, which macOS keeps in
+sync. Nothing leaves your home network.
+
+#### iCloud vault path
+
+Obsidian iCloud vaults are stored in a macOS-managed folder with a space in the path. Find yours:
+
+```bash
+ls "$HOME/Library/Mobile Documents/iCloud~md~obsidian/Documents/"
+```
+
+Your vault path will be:
+
+```
+/Users/yourname/Library/Mobile Documents/iCloud~md~obsidian/Documents/YourVaultName
+```
+
+Always wrap this path in quotes in shell commands.
+
+#### Prevent the Mac mini from sleeping
+
+SSH can't reach the Mac mini while it sleeps. Open **System Settings → Energy → Power Adapter** and set:
+
+- **"Prevent automatic sleeping when the display is off"** → On
+- **"Wake for network access"** → On (optional, for Wake-on-LAN)
+
+Or apply the setting from the terminal:
+
+```bash
+sudo pmset -c sleep 0 disksleep 0
+```
+
+#### Turn on SSH
+
+On the Mac mini, turn on **System Settings → General → Sharing → Remote Login**.
+Claude Desktop can't answer a password prompt, so log in with a key: from the
+other Mac, run `ssh-copy-id yourname@192.168.1.42` (find the Mac mini's address
+with `ipconfig getifaddr en0` on it), then check that `ssh yourname@192.168.1.42 true`
+returns without asking for anything.
+
+#### Point Claude Desktop at it
+
+On the other Mac, in `~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "obsidian-search": {
+      "command": "ssh",
+      "args": [
+        "yourname@192.168.1.42",
+        "VAULT_PATH='/Users/yourname/Library/Mobile Documents/iCloud~md~obsidian/Documents/YourVaultName' /Users/yourname/.local/bin/uv run --project /Users/yourname/obsidian-mcp/packages/backend python -m obsidian_search.mcp.server"
+      ]
+    }
+  }
+}
+```
+
+The SSH session doesn't read your shell profile, hence the full path to `uv` and
+the vault path on the command line.
 
 ---
 
@@ -382,10 +308,7 @@ All settings can be set via environment variables or a `.env` file in the projec
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `VAULT_PATH` | *(required)* | Absolute path to your Obsidian vault |
-| `OBSIDIAN_SEARCH_PORT` | `51234` | FastAPI server port |
-| `OBSIDIAN_SEARCH_HOST` | `127.0.0.1` | FastAPI server host |
-| `OBSIDIAN_SEARCH_API_TOKEN` | *(none)* | Bearer token required on every route except `/health`. Mandatory when `HOST` is not loopback |
-| `OBSIDIAN_SEARCH_ALLOW_PRIVATE_URLS` | `false` | Allow `/ingest/url` to fetch private/loopback addresses |
+| `OBSIDIAN_SEARCH_ALLOW_PRIVATE_URLS` | `false` | Allow `index_url` to fetch private/loopback addresses |
 | `OBSIDIAN_SEARCH_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | HuggingFace model ID |
 | `OBSIDIAN_SEARCH_DEVICE` | `cpu` | Torch device for the embedder and reranker. MPS costs ~1 GB of address space per model |
 | `OBSIDIAN_SEARCH_DEFAULT_TOP_K` | `10` | Result count when a caller omits `top_k` |
@@ -407,7 +330,6 @@ All settings can be set via environment variables or a `.env` file in the projec
 | PDF parsing | `pymupdf4llm` |
 | Web extraction | `trafilatura` + `httpx` |
 | Markdown parsing | hand-rolled header/block chunker + `python-frontmatter` for YAML |
-| API server | `fastapi` + `uvicorn` |
 | MCP server | `fastmcp` (stdio transport) |
 | File watcher | `watchdog` (FSEvents on macOS) |
 | Package manager | `uv` |
