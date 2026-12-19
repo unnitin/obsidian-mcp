@@ -7,6 +7,7 @@
   },
   "homepage": "https://github.com/unnitin/obsidian-mcp",
   "repository": "https://github.com/unnitin/obsidian-mcp",
+  "license": "MIT",
   "keywords": [
     "obsidian",
     "notes",
