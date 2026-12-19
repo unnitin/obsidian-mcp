@@ -30,6 +30,7 @@ dev = [
 
 [project.scripts]
 obsidian-search-mcp = "obsidian_search.mcp.server:main"
+obsidian-search-eval = "obsidian_search.evaluation:main"
 
 [build-system]
 requires = ["hatchling"]
