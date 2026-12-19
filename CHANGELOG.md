@@ -8,6 +8,14 @@ All notable changes to obsidian-mcp are documented here.
 
 ### Added
 
+- **A Claude Code plugin** (`plugin/`, listed in `.claude-plugin/marketplace.json`):
+  the MCP server, started with `uvx` from this repository, asks for the vault's
+  folder (and optionally its conventions and question logging) when enabled,
+  plus five skills: `vault-research`, `meeting-prep`, `weekly-review`,
+  `capture` and `topic-timeline`. `scripts/package-skills.sh` zips the skills
+  for Claude Desktop and claude.ai. A test holds every tool a skill names to
+  the server's actual tools.
+
 - **Four tools:** `recent_notes` (notes changed in the last N days),
   `find_related` (notes closest in meaning to a note), `get_links` (a note's
   `[[wikilinks]]`, resolved as Obsidian resolves them, and its backlinks) and
