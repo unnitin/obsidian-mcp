@@ -10,7 +10,7 @@ Semantic search for your Obsidian vault. Index notes, PDFs, and web pages — th
 |---|---|
 | **Semantic search** | Find notes by meaning, not just keywords. Ask "what did I write about attention mechanisms?" and get the right notes back. |
 | **MCP server** | Claude (and any MCP-compatible LLM) can search your vault, read notes, create and append notes, and index new URLs on your behalf. |
-| **iCloud sync** | The vector database is a single SQLite file stored inside your vault — it syncs automatically across all your Macs. |
+| **iCloud sync** | Each Mac keeps its own index, a single SQLite file in its own folder inside the vault — synced with the vault, and never written by two Macs. |
 | **Fully local** | Embeddings run on-device via Apple MPS (Apple Silicon). No API keys, no data leaving your machine. |
 | **Auto-reindex** | A file watcher detects changes as you write and incrementally updates the index in the background. |
 
@@ -22,7 +22,7 @@ Semantic search for your Obsidian vault. Index notes, PDFs, and web pages — th
 ┌─────────────────────────────────────────────────────────┐
 │                 Obsidian Vault (iCloud)                  │
 │  ├── Notes/*.md                                          │
-│  └── .obsidian-search/semantic-search.db  ← vectors      │
+│  └── .obsidian-search/<mac>/semantic-search.db  ← index  │
 └─────────────────────────────────────────────────────────┘
                     ▲ reads / writes
                     │
@@ -47,6 +47,8 @@ See [`docs/userflows.md`](docs/userflows.md) for detailed Mermaid diagrams of ev
 ### Indexing
 
 - **Markdown notes** — header-hierarchy chunking with YAML frontmatter stored as metadata; Obsidian tags used for filtering
+- **Context in every chunk** — each chunk starts with its note's folder path and title, then its headings, so a passage from the middle of a note still says where it came from
+- **Sized by the model** — chunks are measured with the embedding model's own tokenizer and never run past what it reads; text without sentence breaks (long bullet lists) is split by line
 - **Tables** — kept as atomic chunks; oversized tables split on row boundaries with header repeated
 - **Mermaid diagrams** — DSL text indexed as-is with surrounding context
 - **Figure embeds** (`![[image.png]]`) — surrounding paragraph and caption indexed
@@ -56,14 +58,18 @@ See [`docs/userflows.md`](docs/userflows.md) for detailed Mermaid diagrams of ev
 
 ### Search
 
-- Query embedding → ANN search (top-50 candidates) → CrossEncoder rerank → top K results
-- Filter by source type (`markdown`, `pdf`, `web`) or Obsidian frontmatter tags
+- **Hybrid:** the query is matched by meaning (embedding ANN search) and by keywords (BM25 over the same chunks, in SQLite FTS5); the two rankings are merged by reciprocal rank fusion, then optionally reranked
+- Keywords catch names, acronyms and exact phrases a small embedding model blurs
+- Filter by source type (`markdown`, `pdf`, `web`), Obsidian tags, folder, or the note's date
+- Every note has a date: frontmatter `date`/`created`, else a date in its file name (including weekly `1116-1120` and daily `0122` names), else when it last changed
+- At most two passages per note in a result list, each with its note's title and date
 - ~50–120 ms end-to-end on Apple Silicon
 
 ### Vector storage
 
-- `sqlite-vec` — single `.db` file, no companion WAL/SHM files, safe for iCloud sync
-- Stored at `{vault}/.obsidian-search/semantic-search.db`
+- `sqlite-vec` and an FTS5 keyword index — one `.db` file, no companion WAL/SHM files, safe for iCloud sync
+- Stored at `{vault}/.obsidian-search/<mac>/semantic-search.db`: one per Mac, so two Macs never write the same synced file
+- Indexing runs in the background when the server starts; `get_index_status` shows its progress and any files that failed
 - Incremental updates: mtime-based deduplication skips unchanged chunks
 
 ---
@@ -164,6 +170,31 @@ the embedding model (~130 MB, one-time) and indexes your vault. While it runs, a
 file watcher keeps the index up to date; the next start catches up on anything
 that changed in between.
 
+### Or: Claude Code, as a plugin
+
+The plugin bundles the server and five skills. In Claude Code (2.1.275 or later):
+
+```
+/plugin install obsidian-search --marketplace unnitin/obsidian-mcp
+```
+
+It asks for your vault's folder when you enable it, and optionally for notes on
+your vault's conventions and whether to log questions. It starts the server with
+`uvx` straight from this repository, so it needs [uv](https://docs.astral.sh/uv/)
+and nothing else installed.
+
+| Skill | Use it for |
+|-------|-----------|
+| `vault-research` | Answering from your notes, searching a few ways, reading before concluding, citing notes |
+| `meeting-prep` | A brief before a meeting or 1:1: last conversations, open items, commitments, what to raise |
+| `weekly-review` | What changed this week: decisions, open loops, follow-ups |
+| `capture` | Saving something where it belongs, following your vault's conventions |
+| `topic-timeline` | How a topic or decision evolved across dated notes |
+
+For Claude Desktop or claude.ai, `bash scripts/package-skills.sh` zips each
+skill into `dist/skills/`; upload them under Settings → Capabilities → Skills,
+alongside the MCP server configured above.
+
 ### Using a Mac mini as the host
 
 The vault and the index can live on a Mac mini that stays on, with Claude
@@ -250,19 +281,57 @@ Available MCP tools:
 
 | Tool | Description |
 |------|-------------|
-| `search_notes` | Semantic search with optional type/tag filters |
+| `search_notes` | Search by meaning and keywords; filters by kind, tag, folder and date; optional nearby passages |
+| `recent_notes` | Notes changed in the last N days, newest first |
+| `find_related` | Notes closest in meaning to a given note |
+| `get_links` | A note's `[[wikilinks]]` and the notes linking to it |
+| `list_tags` | Tags in use, with how many notes carry each |
 | `get_note_content` | Read a full note by vault-relative path |
 | `create_note` | Create a new markdown note and index it (never overwrites) |
 | `append_to_note` | Append to an existing note and reindex it |
 | `index_url` | Fetch, chunk, and index a URL |
-| `index_pdf` | Index a PDF inside the vault |
-| `index_note` | Force a re-index of a single markdown note |
+| `index_file` | Re-index one note or PDF now (saved files are indexed automatically) |
 | `get_index_status` | Total chunks, documents, last indexed time |
 | `list_indexed_files` | All indexed documents with chunk counts |
 | `remove_from_index` | Remove a document from the index (leaves the file on disk) |
 
-Every path argument is confined to the vault; writes are additive only — no
-tool can overwrite, move, or delete a note.
+Paths are relative to the vault root, and confined to it; writes are additive
+only — no tool can overwrite, move, or delete a note.
+
+Each tool tells the model what it does, when to use it and what it returns, and
+carries MCP annotations (read-only, destructive, reaches the internet) that
+clients can use to decide what needs your permission. The server's instructions
+describe the vault in general terms; add your vault's own conventions with
+`OBSIDIAN_SEARCH_VAULT_GUIDE`, for example how weekly notes are named.
+
+### Measuring search quality
+
+`obsidian-search-eval` scores search against a file of questions and the notes
+that should answer them, using a throwaway index (the vault's own index is not
+touched):
+
+```bash
+uv run obsidian-search-eval --vault "/path/to/vault" \
+  --questions ~/.config/obsidian-search/eval-questions.jsonl
+```
+
+One JSON object per line: `{"question": "...", "expected": ["Folder/Note.md"]}`.
+It reports how often the right note comes first, in the top 3, 5 and 10, the
+mean reciprocal rank, files that failed to index, and chunks longer than the
+embedding model reads. Add `"type"` to a question (`person`, `timeline`,
+`lookup`, …) for the same figures per type. Keep the questions file outside the
+repository — it describes your notes.
+
+With `OBSIDIAN_SEARCH_QUERY_LOG=true`, each Mac logs what it was asked to its own
+file in the vault's index folder, so iCloud gathers every Mac's questions without
+two machines writing one file. Turn them into test questions to review:
+
+```bash
+uv run obsidian-search-eval --vault "/path/to/vault" --draft-from-logs drafts.jsonl
+```
+
+Each draft guesses the expected notes from the ones read right after the search;
+check them before adding the drafts to your questions file.
 
 ---
 
@@ -309,11 +378,16 @@ All settings can be set via environment variables or a `.env` file in the projec
 |----------|---------|-------------|
 | `VAULT_PATH` | *(required)* | Absolute path to your Obsidian vault |
 | `OBSIDIAN_SEARCH_ALLOW_PRIVATE_URLS` | `false` | Allow `index_url` to fetch private/loopback addresses |
+| `OBSIDIAN_SEARCH_VAULT_GUIDE` | *(empty)* | Conventions of your vault, added to the server's instructions for the model |
+| `OBSIDIAN_SEARCH_KEYWORD_SEARCH` | `true` | Merge keyword (BM25) matches with matches by meaning; `false` for meaning only |
+| `OBSIDIAN_SEARCH_MAX_PASSAGES_PER_NOTE` | `2` | Most passages from one note in a result list (`0` for no limit) |
+| `OBSIDIAN_SEARCH_QUERY_LOG` | `false` | Log every tool call (never note text) to `.obsidian-search/<machine>/queries.jsonl` in the vault |
+| `OBSIDIAN_SEARCH_MACHINE_NAME` | *(computer name)* | This Mac's folder name inside `.obsidian-search/` |
 | `OBSIDIAN_SEARCH_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | HuggingFace model ID |
 | `OBSIDIAN_SEARCH_DEVICE` | `cpu` | Torch device for the embedder and reranker. MPS costs ~1 GB of address space per model |
 | `OBSIDIAN_SEARCH_DEFAULT_TOP_K` | `10` | Result count when a caller omits `top_k` |
 | `OBSIDIAN_SEARCH_RERANK_CANDIDATES` | `50` | ANN candidates fetched before filtering and optional reranking |
-| `OBSIDIAN_SEARCH_CHUNK_MAX_TOKENS` | `512` | Maximum tokens per chunk |
+| `OBSIDIAN_SEARCH_CHUNK_MAX_TOKENS` | `300` | Maximum tokens per chunk (never more than the embedding model reads) |
 | `OBSIDIAN_SEARCH_CHUNK_MIN_TOKENS` | `64` | Minimum tokens before merging |
 | `OBSIDIAN_SEARCH_EXCLUDED_FOLDERS` | `[]` | JSON array of folder names to skip |
 | `OBSIDIAN_SEARCH_WATCHER_DEBOUNCE_SECONDS` | `2.0` | Debounce delay for file watcher |
@@ -333,3 +407,11 @@ All settings can be set via environment variables or a `.env` file in the projec
 | MCP server | `fastmcp` (stdio transport) |
 | File watcher | `watchdog` (FSEvents on macOS) |
 | Package manager | `uv` |
+
+---
+
+## License
+
+MIT: see [LICENSE](LICENSE).
+
+PDF support uses [PyMuPDF](https://github.com/pymupdf/PyMuPDF) (through `pymupdf4llm`), which is licensed under the AGPL-3.0, or commercially by Artifex. It's installed from PyPI as a dependency and isn't part of this repository. If you redistribute this server bundled with its dependencies (an app bundle or a container image, say), the AGPL's terms apply to PyMuPDF in that bundle. The other dependencies are MIT, BSD or Apache-2.0.

@@ -2,6 +2,7 @@
 name = "obsidian-search"
 version = "0.5.0"
 description = "Semantic search backend for Obsidian vaults"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "sentence-transformers>=3.0",
@@ -30,6 +31,7 @@ dev = [
 
 [project.scripts]
 obsidian-search-mcp = "obsidian_search.mcp.server:main"
+obsidian-search-eval = "obsidian_search.evaluation:main"
 
 [build-system]
 requires = ["hatchling"]

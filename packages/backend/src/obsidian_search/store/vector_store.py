@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import struct
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,74 @@ from obsidian_search.models import Chunk, SourceType
 def _pack(v: np.ndarray) -> bytes:
     arr = v.astype(np.float32).flatten()
     return struct.pack(f"{len(arr)}f", *arr)
+
+
+#: Words too common to help a keyword match; BM25 discounts them anyway, but
+#: dropping them keeps a long question from matching every chunk.
+_STOPWORD_TEXT = """
+    a an and are as at be but by can did do does for from had has have how i if
+    in into is it its me my of on or our so than that the their them then there
+    these they this to was we were what when where which who why will with would
+    you your about after all also any been before being both could each few more
+    most other same should some such only own very just over under again further
+    once here
+"""
+_STOPWORDS = frozenset(_STOPWORD_TEXT.split())
+
+
+@dataclass(frozen=True)
+class Filters:
+    """What a search may return: kinds, tags, a folder, a range of note dates.
+
+    Folder and dates are compared as text: ``path_prefix`` against the stored
+    path, and ISO dates against each chunk's ``note_date``.
+    """
+
+    source_types: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    path_prefix: str | None = None
+    date_from: str | None = None
+    date_to: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return bool(
+            self.source_types or self.tags or self.path_prefix or self.date_from or self.date_to
+        )
+
+    def admits(self, source_type: str, file_path: str, meta: dict[str, Any]) -> bool:
+        if self.source_types and source_type not in self.source_types:
+            return False
+        if self.tags and not any(t in meta.get("tags", []) for t in self.tags):
+            return False
+        if self.path_prefix and not file_path.startswith(self.path_prefix):
+            return False
+        date = str(meta.get("note_date") or "")
+        if self.date_from and (not date or date < self.date_from):
+            return False
+        return not (self.date_to and (not date or date > self.date_to))
+
+
+def _filters(
+    source_types: list[str] | None,
+    tags: list[str] | None,
+    path_prefix: str | None,
+    date_from: str | None,
+    date_to: str | None,
+) -> Filters:
+    return Filters(tuple(source_types or ()), tuple(tags or ()), path_prefix, date_from, date_to)
+
+
+def fts_query(text: str) -> str | None:
+    """A full-text query matching any meaningful word of *text*, or None if none.
+
+    Each word is quoted, so punctuation and FTS operators in a user's question
+    are taken literally instead of as query syntax.
+    """
+    words = dict.fromkeys(
+        w for w in re.findall(r"\w+", text.lower()) if len(w) > 1 and w not in _STOPWORDS
+    )
+    return " OR ".join(f'"{w}"' for w in words) or None
 
 
 class VectorStore:
@@ -50,6 +120,7 @@ class VectorStore:
             with self._write_lock:
                 # Re-check under the lock: two threads can race the outer test.
                 if self._conn is None:
+                    self.db_path.parent.mkdir(parents=True, exist_ok=True)
                     conn = sqlite3.connect(self.db_path, check_same_thread=False)
                     conn.row_factory = sqlite3.Row
                     conn.enable_load_extension(True)
@@ -62,6 +133,10 @@ class VectorStore:
                     # journal at the end of every transaction, so at rest there
                     # is exactly one file to sync.
                     conn.execute("PRAGMA journal_mode=DELETE")
+                    # INSERT OR REPLACE deletes the row it replaces; without
+                    # this, that delete skips the trigger that keeps the
+                    # keyword index in step, leaving stale entries behind.
+                    conn.execute("PRAGMA recursive_triggers=ON")
                     # FULL, not NORMAL: in rollback-journal mode NORMAL skips
                     # the commit fsync, which is the case that corrupts.
                     conn.execute("PRAGMA synchronous=FULL")
@@ -161,6 +236,7 @@ class VectorStore:
             "INSERT OR REPLACE INTO metadata(key, value) VALUES('embedding_dims', ?)",
             (str(dims),),
         )
+        self._create_keyword_index(conn)
 
         if profile is not None:
             row = conn.execute(
@@ -196,6 +272,40 @@ class VectorStore:
 
         conn.commit()
 
+    @staticmethod
+    def _create_keyword_index(conn: sqlite3.Connection) -> None:
+        """A full-text (BM25) index over chunk text, kept in step by triggers.
+
+        It catches what a small embedding model blurs: names, acronyms, ticket
+        numbers, exact phrases. It reads the text from the chunks table itself
+        (external content), so the only extra storage is the index.
+        """
+        existed = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunks_fts'"
+        ).fetchone()
+        conn.executescript(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+                content, content='chunks', content_rowid='rowid',
+                tokenize='porter unicode61 remove_diacritics 2'
+            );
+            CREATE TRIGGER IF NOT EXISTS chunks_fts_insert AFTER INSERT ON chunks BEGIN
+                INSERT INTO chunks_fts(rowid, content) VALUES (new.rowid, new.content);
+            END;
+            CREATE TRIGGER IF NOT EXISTS chunks_fts_delete AFTER DELETE ON chunks BEGIN
+                INSERT INTO chunks_fts(chunks_fts, rowid, content)
+                VALUES ('delete', old.rowid, old.content);
+            END;
+            CREATE TRIGGER IF NOT EXISTS chunks_fts_update AFTER UPDATE ON chunks BEGIN
+                INSERT INTO chunks_fts(chunks_fts, rowid, content)
+                VALUES ('delete', old.rowid, old.content);
+                INSERT INTO chunks_fts(rowid, content) VALUES (new.rowid, new.content);
+            END;
+            """
+        )
+        if not existed:  # an index built before keyword search: fill it once
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
+
     # ── Write ─────────────────────────────────────────────────────────────────
 
     def upsert_chunks(self, chunks: list[Chunk], embeddings: np.ndarray) -> None:
@@ -217,7 +327,7 @@ class VectorStore:
                         chunk.content,
                         chunk.mtime,
                         chunk.chunk_index,
-                        json.dumps(chunk.metadata),
+                        json.dumps(chunk.metadata, default=str),
                     ),
                 )
                 # sqlite-vec virtual tables don't support INSERT OR REPLACE;
@@ -251,6 +361,10 @@ class VectorStore:
             "SELECT DISTINCT file_path FROM chunks WHERE source_type != 'web'"
         )
         return [row[0] for row in cur]
+
+    def chunk_texts(self) -> list[str]:
+        """Every stored chunk's text, in no particular order (used by the evaluation)."""
+        return [row[0] for row in self._conn_().execute("SELECT content FROM chunks")]
 
     def list_documents(self, source_type: str | None = None) -> list[dict[str, Any]]:
         """One row per indexed document, with chunk count and newest mtime.
@@ -298,6 +412,9 @@ class VectorStore:
         top_k: int = 50,
         source_types: list[str] | None = None,
         tags: list[str] | None = None,
+        path_prefix: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
     ) -> list[tuple[Chunk, float]]:
         """Return the *top_k* nearest chunks matching the filters, closest first.
 
@@ -312,13 +429,14 @@ class VectorStore:
         it should — at the cost of extra passes for a narrow filter.
         """
         conn = self._conn_()
-        filtered = bool(source_types or tags)
+        filters = _filters(source_types, tags, path_prefix, date_from, date_to)
+        filtered = filters.active
         k = min(top_k * 5, 500)
         total: int | None = None
         results: list[tuple[Chunk, float]] = []
 
         while True:
-            results = self._nearest(conn, query_vector, k, source_types, tags)
+            results = self._nearest(conn, query_vector, k, filters)
             if len(results) >= top_k or not filtered:
                 break
             if total is None:
@@ -335,8 +453,7 @@ class VectorStore:
         conn: sqlite3.Connection,
         query_vector: np.ndarray,
         k: int,
-        source_types: list[str] | None,
-        tags: list[str] | None,
+        filters: Filters,
     ) -> list[tuple[Chunk, float]]:
         """One ANN pass at *k*, hydrated into Chunks and filtered."""
         dist_map: dict[str, float] = {
@@ -354,7 +471,118 @@ class VectorStore:
         if not dist_map:
             return []
 
-        chunk_ids = list(dist_map.keys())
+        hydrated = self._hydrate(conn, list(dist_map), filters)
+        return [(chunk, dist_map[chunk.id]) for chunk in hydrated]
+
+    def keyword_search(
+        self,
+        query: str,
+        top_k: int = 50,
+        source_types: list[str] | None = None,
+        tags: list[str] | None = None,
+        path_prefix: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+    ) -> list[tuple[Chunk, float]]:
+        """The *top_k* chunks ranked by BM25 on *query*'s words, best first.
+
+        Returns each chunk with its BM25 score (lower is better). Filters work
+        as in :meth:`search`: applied after ranking, with the window widened
+        while too few survive.
+        """
+        match = fts_query(query)
+        if match is None:
+            return []
+        conn = self._conn_()
+        filters = _filters(source_types, tags, path_prefix, date_from, date_to)
+        filtered = filters.active
+        k = top_k * 5 if filtered else top_k
+        while True:
+            rows = conn.execute(
+                """SELECT c.id, bm25(chunks_fts) AS rank
+                   FROM chunks_fts JOIN chunks c ON c.rowid = chunks_fts.rowid
+                   WHERE chunks_fts MATCH ? ORDER BY rank LIMIT ?""",
+                (match, k),
+            ).fetchall()
+            ranks = {row["id"]: float(row["rank"]) for row in rows}
+            hits = self._hydrate(conn, list(ranks), filters)
+            if len(hits) >= top_k or len(rows) < k or not filtered:
+                break
+            k *= 4
+        hits.sort(key=lambda c: ranks[c.id])
+        return [(chunk, ranks[chunk.id]) for chunk in hits[:top_k]]
+
+    def recent_documents(
+        self, since_mtime: float, path_prefix: str | None = None, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        """Vault documents changed since *since_mtime*, most recently changed first."""
+        sql = """
+            SELECT file_path, source_type, COUNT(*) AS chunk_count, MAX(mtime) AS last_mtime,
+                   MAX(json_extract(metadata_json, '$.note_date')) AS note_date
+            FROM chunks
+            WHERE source_type != 'web'
+              AND (? IS NULL OR substr(file_path, 1, length(?)) = ?)
+            GROUP BY file_path, source_type
+            HAVING last_mtime >= ?
+            ORDER BY last_mtime DESC
+            LIMIT ?
+        """
+        rows = self._conn_().execute(
+            sql, (path_prefix, path_prefix, path_prefix, since_mtime, limit)
+        )
+        return [dict(row) for row in rows]
+
+    def document_vectors(self, file_path: str) -> np.ndarray:
+        """Every stored vector of one document, one row per passage (maybe none)."""
+        ids = [
+            r[0]
+            for r in self._conn_().execute(
+                "SELECT id FROM chunks WHERE file_path = ? ORDER BY chunk_index", (file_path,)
+            )
+        ]
+        vectors = self.embeddings_for(ids)
+        return np.stack([vectors[i] for i in ids if i in vectors]) if vectors else np.empty((0, 0))
+
+    def passages_around(self, file_path: str, chunk_index: int, span: int = 1) -> dict[int, str]:
+        """Text of the passages within *span* of *chunk_index* in one document."""
+        rows = self._conn_().execute(
+            """SELECT chunk_index, content FROM chunks
+               WHERE file_path = ? AND chunk_index BETWEEN ? AND ?""",
+            (file_path, chunk_index - span, chunk_index + span),
+        )
+        return {int(r[0]): r[1] for r in rows}
+
+    def tag_counts(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Tags across the index with how many documents carry each, most used first."""
+        rows = self._conn_().execute(
+            """SELECT t.value AS tag, COUNT(DISTINCT c.file_path) AS notes
+               FROM chunks c, json_each(c.metadata_json, '$.tags') t
+               WHERE t.type = 'text'
+               GROUP BY t.value ORDER BY notes DESC, tag LIMIT ?""",
+            (limit,),
+        )
+        return [dict(row) for row in rows]
+
+    def embeddings_for(self, chunk_ids: list[str]) -> dict[str, np.ndarray]:
+        """Stored vectors for *chunk_ids* (those that exist)."""
+        if not chunk_ids:
+            return {}
+        placeholders = ",".join("?" * len(chunk_ids))
+        rows = self._conn_().execute(
+            f"SELECT chunk_id, embedding FROM chunk_embeddings WHERE chunk_id IN ({placeholders})",
+            chunk_ids,
+        )
+        return {r[0]: np.frombuffer(r[1], dtype=np.float32) for r in rows}
+
+    def _hydrate(
+        self,
+        conn: sqlite3.Connection,
+        chunk_ids: list[str],
+        filters: Filters = Filters(),  # noqa: B008 — frozen, so a shared default is safe
+    ) -> list[Chunk]:
+        """Chunks for *chunk_ids* that pass the filters, in no particular order."""
+        if not chunk_ids:
+            return []
         placeholders = ",".join("?" * len(chunk_ids))
         chunk_rows = conn.execute(
             f"""SELECT id, source_type, file_path, url, header_path,
@@ -363,28 +591,26 @@ class VectorStore:
             chunk_ids,
         )
 
-        results: list[tuple[Chunk, float]] = []
+        results: list[Chunk] = []
         for row in chunk_rows:  # cursor — rows streamed, not held in a list
             meta: dict[str, Any] = json.loads(row["metadata_json"] or "{}")
 
-            if source_types and str(row["source_type"]) not in source_types:
-                continue
-            if tags and not any(t in meta.get("tags", []) for t in tags):
+            if not filters.admits(str(row["source_type"]), row["file_path"], meta):
                 continue
 
-            chunk = Chunk(
-                id=row["id"],
-                source_type=SourceType(row["source_type"]),
-                file_path=row["file_path"],
-                url=row["url"],
-                header_path=row["header_path"],
-                content=row["content"],
-                mtime=row["mtime"],
-                chunk_index=row["chunk_index"],
-                metadata=meta,
+            results.append(
+                Chunk(
+                    id=row["id"],
+                    source_type=SourceType(row["source_type"]),
+                    file_path=row["file_path"],
+                    url=row["url"],
+                    header_path=row["header_path"],
+                    content=row["content"],
+                    mtime=row["mtime"],
+                    chunk_index=row["chunk_index"],
+                    metadata=meta,
+                )
             )
-            results.append((chunk, dist_map[chunk.id]))
-
         return results
 
     def stats(self) -> dict[str, Any]:

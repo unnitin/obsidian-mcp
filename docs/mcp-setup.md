@@ -62,19 +62,23 @@ Once connected, Claude can use these tools in any conversation:
 
 | Tool | Description |
 |------|-------------|
-| `search_notes` | Semantic search across all indexed notes, PDFs, and web pages |
+| `search_notes` | Search notes, PDFs and web pages by meaning and keywords; filter by kind, tag, folder, date |
+| `recent_notes` | Notes changed in the last N days |
+| `find_related` | Notes closest in meaning to a given note |
+| `get_links` | A note's wikilinks and its backlinks |
+| `list_tags` | Tags in use, with note counts |
 | `get_note_content` | Read the full text of any note by path |
 | `create_note` | Create a new markdown note and index it — fails if the file exists |
 | `append_to_note` | Append to an existing note and reindex it — fails if it does not exist |
 | `index_url` | Fetch a web page and add it to the search index |
-| `index_pdf` | Index a PDF file by absolute path |
-| `index_note` | Force a re-index of a single markdown note |
+| `index_file` | Re-index one note or PDF now (saved files are indexed automatically) |
 | `get_index_status` | Check how many chunks/documents are indexed |
 | `list_indexed_files` | List all indexed documents with chunk counts |
 | `remove_from_index` | Remove a document from the index (the file on disk is left alone) |
 
-Every path argument is confined to the vault: relative paths resolve against
-the vault root, and anything resolving outside it is refused. Writes are
+Paths are relative to the vault root: tools return them that way and accept
+them back (an absolute path inside the vault works too), and anything resolving
+outside the vault is refused. Writes are
 additive only — no tool can overwrite, move, or delete a note, so the worst a
 mistaken call can do is leave a stray new one.
 

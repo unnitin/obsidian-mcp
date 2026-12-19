@@ -54,6 +54,8 @@ class SearchResult(BaseModel):
     file_path: str
     header_path: str | None = None
     url: str | None = None
+    chunk_index: int | None = None
+    note_date: str | None = None
 
 
 class WriteResult(BaseModel):

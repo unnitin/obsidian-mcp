@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from obsidian_search.config import Settings
 from obsidian_search.embedding.embedder import Embedder
 from obsidian_search.ingestion.chunker_markdown import MarkdownChunker
+from obsidian_search.ingestion.dates import note_date
 from obsidian_search.models import IngestResult
 from obsidian_search.store.vector_store import VectorStore
 
@@ -28,6 +29,17 @@ def iter_vault_files(settings: Settings) -> Iterator[Path]:
             yield path
 
 
+def context_line(settings: Settings, path: Path) -> str:
+    """Where a file sits in the vault, as a line heading each of its chunks.
+
+    "Job Hunt / Conversations / Sam Liu  Bain": the folders say what kind of note
+    it is and the title often names its subject, which the text of a passage
+    from the middle of the note may never mention.
+    """
+    relative = PurePosixPath(settings.relative_path(str(path)))
+    return " / ".join([*relative.parent.parts, relative.stem]) if relative.parts else ""
+
+
 class IndexingPipeline:
     def __init__(
         self,
@@ -38,10 +50,15 @@ class IndexingPipeline:
         self.settings = settings
         self.store = store
         self.embedder = embedder
+        # Measure chunks as the model will, and never past what it reads.
+        self._count = embedder.token_counter()
+        limit = embedder.max_input_tokens
+        self._max_tokens = min(settings.chunk_max_tokens, limit or settings.chunk_max_tokens)
         self._md_chunker = MarkdownChunker(
-            max_tokens=settings.chunk_max_tokens,
+            max_tokens=self._max_tokens,
             min_tokens=settings.chunk_min_tokens,
             overlap_tokens=settings.chunk_overlap_tokens,
+            count_tokens=self._count,
         )
 
     def index_file(self, path: Path) -> IngestResult:
@@ -63,21 +80,30 @@ class IndexingPipeline:
                 content=path.read_text(encoding="utf-8"),
                 file_path=file_path,
                 mtime=mtime,
+                context=context_line(self.settings, path),
             )
         elif suffix == ".pdf":
             from obsidian_search.ingestion.chunker_pdf import PDFChunker
 
             pdf_chunker = PDFChunker(
-                max_tokens=self.settings.chunk_max_tokens,
+                max_tokens=self._max_tokens,
                 min_tokens=self.settings.chunk_min_tokens,
                 overlap_tokens=self.settings.chunk_overlap_tokens,
+                count_tokens=self._count,
             )
-            chunks = pdf_chunker.chunk(path, mtime)
+            chunks = pdf_chunker.chunk(path, mtime, context=context_line(self.settings, path))
         else:
             return IngestResult(chunks_added=0, status="unsupported")
 
         if not chunks:
             return IngestResult(chunks_added=0, status="ok")
+
+        # Every passage carries the date its note is about, for date filters
+        # and for answering "latest" questions.
+        date = note_date(path.stem, chunks[0].metadata, mtime)
+        chunks = [
+            c.model_copy(update={"metadata": {**c.metadata, "note_date": date}}) for c in chunks
+        ]
 
         # Remove stale chunks for this file before upserting
         removed = self.store.delete_by_file(file_path)
@@ -96,10 +122,11 @@ class IndexingPipeline:
         from obsidian_search.ingestion.chunker_web import WebChunker
 
         web_chunker = WebChunker(
-            max_tokens=self.settings.chunk_max_tokens,
+            max_tokens=self._max_tokens,
             min_tokens=self.settings.chunk_min_tokens,
             overlap_tokens=self.settings.chunk_overlap_tokens,
             allow_private_urls=self.settings.allow_private_urls,
+            count_tokens=self._count,
         )
         chunks = web_chunker.chunk(url, tags=tags)
         if not chunks:

@@ -122,7 +122,7 @@ class TestMcpGetNoteContent:
         from fastmcp.exceptions import ToolError
 
         mcp, store = _setup(tmp_path)
-        with pytest.raises(ToolError, match="File not found"):
+        with pytest.raises(ToolError, match="No note at"):
             await mcp.call_tool("get_note_content", {"file_path": str(tmp_path / "ghost.md")})  # type: ignore[attr-defined]
         store.close()
 
@@ -178,7 +178,7 @@ class TestMcpIndexPdf:
             "obsidian_search.ingestion.pipeline.IndexingPipeline.index_file",
             return_value=IngestResult(chunks_added=4, status="ok"),
         ):
-            result = await _call(mcp, "index_pdf", file_path=str(pdf))
+            result = await _call(mcp, "index_file", file_path=str(pdf))
         assert result["chunks_added"] == 4  # type: ignore[index]
         store.close()
 
@@ -323,26 +323,26 @@ class TestMcpAppendToNote:
         store.close()
 
 
-class TestMcpIndexNote:
+class TestMcpIndexFile:
     async def test_indexes_markdown_note(self, tmp_path: Path) -> None:
         note = tmp_path / "note.md"
         note.write_text("# Heading\n\nBody paragraph with content.")
         mcp, store = _setup(tmp_path)
-        result = await _call(mcp, "index_note", file_path="note.md")
+        result = await _call(mcp, "index_file", file_path="note.md")
         assert result["status"] == "ok"  # type: ignore[index]
         assert result["chunks_added"] > 0  # type: ignore[index]
         store.close()
 
     async def test_missing_note_returns_not_found(self, tmp_path: Path) -> None:
         mcp, store = _setup(tmp_path)
-        result = await _call(mcp, "index_note", file_path="ghost.md")
+        result = await _call(mcp, "index_file", file_path="ghost.md")
         assert result["status"] == "not_found"  # type: ignore[index]
         store.close()
 
     async def test_non_markdown_returns_unsupported(self, tmp_path: Path) -> None:
         (tmp_path / "readme.txt").write_text("hello")
         mcp, store = _setup(tmp_path)
-        result = await _call(mcp, "index_note", file_path="readme.txt")
+        result = await _call(mcp, "index_file", file_path="readme.txt")
         assert result["status"] == "unsupported"  # type: ignore[index]
         store.close()
 
@@ -351,5 +351,44 @@ class TestMcpIndexNote:
 
         mcp, store = _setup(tmp_path)
         with pytest.raises(ToolError, match="outside the vault"):
-            await _call(mcp, "index_note", file_path="/etc/hosts.md")
+            await _call(mcp, "index_file", file_path="/etc/hosts.md")
         store.close()
+
+
+class TestPathsAreVaultRelative:
+    """Tools return paths relative to the vault and take them back."""
+
+    async def test_search_and_list_return_relative_paths(self, tmp_path: Path) -> None:
+        mcp, store = _setup(tmp_path)
+        _insert_chunk(
+            store, content="Qubits and superposition.", file_path=str(tmp_path / "Physics/Q.md")
+        )
+        found = await _call(mcp, "search_notes", query="qubits")
+        assert [r["file_path"] for r in found] == ["Physics/Q.md"]
+        listed = await _call(mcp, "list_indexed_files")
+        assert [d["file_path"] for d in listed] == ["Physics/Q.md"]
+
+    async def test_a_returned_path_reads_back(self, tmp_path: Path) -> None:
+        mcp, _ = _setup(tmp_path)
+        created = await _call(mcp, "create_note", file_path="Inbox/Idea", content="# Idea\n")
+        assert created["file_path"] == "Inbox/Idea.md"
+        appended = await _call(
+            mcp, "append_to_note", file_path=created["file_path"], content="More."
+        )
+        assert appended["file_path"] == "Inbox/Idea.md"
+        text = await _call(mcp, "get_note_content", file_path=created["file_path"])
+        assert "More." in str(text)
+
+    async def test_remove_returns_the_relative_path(self, tmp_path: Path) -> None:
+        mcp, store = _setup(tmp_path)
+        _insert_chunk(store, file_path=str(tmp_path / "a.md"))
+        result = await _call(mcp, "remove_from_index", file_path="a.md")
+        assert result == {"file_path": "a.md", "chunks_removed": 1}
+
+    async def test_a_pdf_is_not_read_whole(self, tmp_path: Path) -> None:
+        from fastmcp.exceptions import ToolError
+
+        mcp, _ = _setup(tmp_path)
+        (tmp_path / "paper.pdf").write_bytes(b"%PDF-1.4")
+        with pytest.raises(ToolError, match="is a PDF"):
+            await _call(mcp, "get_note_content", file_path="paper.pdf")

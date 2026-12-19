@@ -1,0 +1,15 @@
+{
+  "name": "obsidian-mcp",
+  "description": "Obsidian vault search for Claude: an MCP server and skills.",
+  "owner": {
+    "name": "unnitin"
+  },
+  "plugins": [
+    {
+      "name": "obsidian-search",
+      "source": "./plugin",
+      "description": "Search, read and add to your Obsidian vault from Claude: semantic plus keyword search over your local notes, and skills for answering from your notes, meeting prep, weekly reviews, capturing notes and topic timelines.",
+      "version": "0.5.0"
+    }
+  ]
+}

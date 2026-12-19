@@ -6,6 +6,107 @@ All notable changes to obsidian-mcp are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **A Claude Code plugin** (`plugin/`, listed in `.claude-plugin/marketplace.json`):
+  the MCP server, started with `uvx` from this repository, asks for the vault's
+  folder (and optionally its conventions and question logging) when enabled,
+  plus five skills: `vault-research`, `meeting-prep`, `weekly-review`,
+  `capture` and `topic-timeline`. `scripts/package-skills.sh` zips the skills
+  for Claude Desktop and claude.ai. A test holds every tool a skill names to
+  the server's actual tools.
+
+- **Four tools:** `recent_notes` (notes changed in the last N days),
+  `find_related` (notes closest in meaning to a note), `get_links` (a note's
+  `[[wikilinks]]`, resolved as Obsidian resolves them, and its backlinks) and
+  `list_tags` (tags with note counts).
+- **`search_notes` filters by folder and date** (`folder`, `date_from`,
+  `date_to`), and can return the passages around each result (`nearby`). Each
+  result carries its note's title and date.
+- **Every note has a date**: frontmatter `date`/`created`, else a date in the
+  file name (ISO, weekly `1116-1120`, daily `0122`, with the year from when the
+  file last changed), else when it last changed.
+- **At most two passages per note** in a result list
+  (`OBSIDIAN_SEARCH_MAX_PASSAGES_PER_NOTE`), so ten results cover more notes.
+- **An opt-in question log** (`OBSIDIAN_SEARCH_QUERY_LOG=true`): each machine
+  appends its tool calls, never note text, to
+  `.obsidian-search/<machine>/queries.jsonl`; `obsidian-search-eval
+  --draft-from-logs` turns them into test questions to review. Questions can
+  carry a `type`, and the report gives figures per type.
+
+- **`obsidian-search-eval`**: scores search against a file of questions and the
+  notes that should answer them (hit@1/3/5/10, mean reciprocal rank), on a
+  throwaway index, and reports files that fail to index and chunks longer than
+  the embedding model reads.
+- **`OBSIDIAN_SEARCH_VAULT_GUIDE`**: your vault's conventions, added to the MCP
+  server's instructions.
+
+### Fixed — notes that never reached the index
+
+- **A date in a note's frontmatter** (`updated: 2026-10-25`) stopped the note
+  from indexing: YAML loads it as a `date`, which the metadata column couldn't
+  store as JSON. Frontmatter values are now made JSON-safe (dates become ISO
+  strings), and the store no longer fails a note over metadata.
+- **Frontmatter that isn't valid YAML** stopped the note from indexing. The
+  block is now dropped with a warning and the note indexed without it.
+- **Chunks longer than the embedding model reads** were silently cut off at its
+  limit (512 tokens for the default model). Sizes were estimated as characters
+  ÷ 4, and tables, callouts, diagrams and sentence-less text (bullet lists) were
+  never split. Chunks are now measured with the model's own tokenizer and capped
+  at what it reads, splitting by sentence, then line, then word.
+
+### Changed — where the index lives, and startup
+
+- **Each Mac keeps its own index**, at `.obsidian-search/<mac>/semantic-search.db`
+  inside the vault (`<mac>` is the computer's name, or
+  `OBSIDIAN_SEARCH_MACHINE_NAME`). It syncs with the vault, but only its own
+  Mac writes it, so iCloud never reconciles two versions of one database.
+- **Indexing at startup runs in the background**, so the client connects at
+  once instead of waiting minutes on a first build. `get_index_status` reports
+  the machine, the state (`indexing` with files done of total, then
+  `watching`) and files that failed to index.
+
+### Changed — search
+
+- **Every chunk starts with its note's place in the vault**, "Folder / Sub /
+  Title", then its headings, so a passage from the middle of a note still says
+  what it belongs to, in its embedding and in the keyword index.
+- **Hybrid search:** queries are matched by meaning and by keywords (BM25 over
+  an FTS5 index of the same chunks, in the same database file), and the two
+  rankings merged by reciprocal rank fusion. `OBSIDIAN_SEARCH_KEYWORD_SEARCH=false`
+  turns keywords off. Passages only keywords found still report their
+  similarity in meaning as their score.
+- **Chunks default to 300 tokens** (from 512) with 45 of overlap (from 50).
+
+Measured with `obsidian-search-eval` on a 268-note vault and 22 questions
+(rank of the expected note):
+
+| | hit@1 | hit@3 | hit@5 | hit@10 | MRR@10 |
+|---|---|---|---|---|---|
+| 0.5.0 | 55% | 77% | 77% | 86% | 0.672 |
+| + indexing fixes | 50% | 77% | 86% | 91% | 0.658 |
+| + context in chunks | 68% | 82% | 82% | 91% | 0.745 |
+| + 300-token chunks | 77% | 86% | 91% | 95% | 0.830 |
+| + keyword search (now the default) | 82% | 95% | 95% | 95% | 0.879 |
+
+### Changed — the tools a model sees
+
+- **Server instructions** describe the vault, its paths and that writes only
+  add; tool routing stays in each tool's description.
+- **Every tool description is a contract**: what it does, when to use it, what
+  it returns and its limits, in place of one-liners and "IMPORTANT: Always…"
+  steering. Every parameter is described; source types are an enum; `top_k` is
+  bounded 1–50.
+- **MCP annotations and titles** on every tool: read-only, destructive,
+  idempotent and open-world hints a client can use for permission prompts.
+- **Paths are relative to the vault** in every result, and accepted back as
+  such. Absolute paths inside the vault are still accepted.
+- **`index_note` and `index_pdf` are one tool, `index_file`.**
+- **`get_note_content` refuses a PDF** with a pointer to searching it, instead
+  of failing to decode it.
+- The weekly-note naming hint in `get_note_content` described one person's
+  vault; that belongs in `OBSIDIAN_SEARCH_VAULT_GUIDE`.
+
 ### Removed
 
 - **The HTTP API.** `obsidian-search-api` (FastAPI on port 51234) is gone, with
@@ -20,6 +121,11 @@ All notable changes to obsidian-mcp are documented here.
 
 ### Migration
 
+- **Nothing to rebuild by hand.** Each Mac builds a new index in its own folder
+  the first time this version starts, in the background, and never opens the
+  old shared `.obsidian-search/semantic-search.db`. Delete that file once every
+  Mac runs this version. (Chunks are also built differently now, which the
+  index profile records: an index built the old way is refused, never mixed.)
 - **Remove `OBSIDIAN_SEARCH_HOST`, `OBSIDIAN_SEARCH_PORT` and
   `OBSIDIAN_SEARCH_API_TOKEN` from any `.env` file.** An `OBSIDIAN_SEARCH_` entry
   in `.env` that isn't a setting stops the server at startup. Set as environment

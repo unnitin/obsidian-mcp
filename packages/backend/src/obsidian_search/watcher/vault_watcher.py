@@ -57,6 +57,12 @@ class VaultWatcher:
         self._lock = threading.Lock()
         self._running = False
         self._lock_file: IO[str] | None = None
+        # Progress, for the index status: "starting", "indexing", "watching",
+        # "not_owner" (another process here watches this vault) or "stopped".
+        self.state = "starting"
+        self.done = 0
+        self.total = 0
+        self.failed: list[str] = []
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -74,6 +80,7 @@ class VaultWatcher:
             return
 
         if not self._acquire_ownership():
+            self.state = "not_owner"
             logger.warning(
                 "Another obsidian-search process is already watching %s — "
                 "this process will not reconcile or watch. Its index writes "
@@ -83,13 +90,16 @@ class VaultWatcher:
             return
 
         try:
+            self.state = "indexing"
             self._reconcile()
             self._start_observer()
         except Exception:
+            self.state = "stopped"
             self._release_ownership()
             raise
 
         self._running = True
+        self.state = "watching"
         logger.info("VaultWatcher started: %s", self.settings.vault_path)
 
     def stop(self) -> None:
@@ -98,6 +108,7 @@ class VaultWatcher:
             return
 
         self._running = False
+        self.state = "stopped"
 
         # Cancel pending timers
         with self._lock:
@@ -161,12 +172,16 @@ class VaultWatcher:
     def _reconcile(self) -> None:
         """Reindex changed files and evict deleted files from the index."""
         on_disk: set[str] = set()
-        for path in iter_vault_files(self.settings):
+        paths = list(iter_vault_files(self.settings))
+        self.total, self.done, self.failed = len(paths), 0, []
+        for path in paths:
             on_disk.add(str(path))
             try:
                 self.pipeline.index_file(path)
             except Exception:  # noqa: BLE001
                 logger.exception("Reconciliation error for %s", path)
+                self.failed.append(str(path))
+            self.done += 1
 
         # Evict index entries for vault files that no longer exist on disk.
         for file_path in self.pipeline.store.list_files():

@@ -244,9 +244,15 @@ class TestTableSplitting:
     def test_table_no_data_rows_returned_atomic(self) -> None:
         # Table with only header + separator, no data
         content = "# T\n\n| A | B |\n|---|---|\n"
-        chunker = MarkdownChunker(min_tokens=1, max_tokens=5)
+        chunker = MarkdownChunker(min_tokens=1, max_tokens=20)
         chunks = chunker.chunk(content, FILE, MTIME)
         assert len(chunks) == 1
+
+    def test_even_a_header_only_table_respects_the_limit(self) -> None:
+        """The size cap wins over keeping a block whole: the model would cut it."""
+        chunker = MarkdownChunker(min_tokens=1, max_tokens=5)
+        chunks = chunker.chunk("| Alpha | Beta |\n|-------|------|\n", FILE, MTIME)
+        assert all(_tokens(c.content) <= 5 for c in chunks)
 
     def test_empty_table_text_returns_original(self) -> None:
         from obsidian_search.ingestion.chunker_markdown import MarkdownChunker as MC

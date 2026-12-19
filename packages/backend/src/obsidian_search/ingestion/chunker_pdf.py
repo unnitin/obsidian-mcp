@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,14 +23,16 @@ class PDFChunker:
         max_tokens: int = 512,
         min_tokens: int = 64,
         overlap_tokens: int = 50,
+        count_tokens: Callable[[str], int] | None = None,
     ) -> None:
         self._md_chunker = MarkdownChunker(
             max_tokens=max_tokens,
             min_tokens=min_tokens,
             overlap_tokens=overlap_tokens,
+            count_tokens=count_tokens,
         )
 
-    def chunk(self, path: Path, mtime: float) -> list[Chunk]:
+    def chunk(self, path: Path, mtime: float, context: str = "") -> list[Chunk]:
         """Return chunks for *path*; returns [] if the file is unreadable."""
         try:
             import pymupdf4llm
@@ -61,6 +64,7 @@ class PDFChunker:
                 content=md_text,
                 file_path=file_path,
                 mtime=mtime,
+                context=context,
             )
 
             for c in raw_chunks:

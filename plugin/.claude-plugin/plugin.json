@@ -1,0 +1,55 @@
+{
+  "name": "obsidian-search",
+  "version": "0.5.0",
+  "description": "Search, read and add to your Obsidian vault from Claude: semantic plus keyword search over your local notes, and skills for answering from your notes, meeting prep, weekly reviews, capturing notes and topic timelines.",
+  "author": {
+    "name": "unnitin"
+  },
+  "homepage": "https://github.com/unnitin/obsidian-mcp",
+  "repository": "https://github.com/unnitin/obsidian-mcp",
+  "license": "MIT",
+  "keywords": [
+    "obsidian",
+    "notes",
+    "search",
+    "mcp",
+    "knowledge-base"
+  ],
+  "userConfig": {
+    "vault_path": {
+      "type": "directory",
+      "title": "Obsidian vault",
+      "description": "The vault's folder. For an iCloud vault: ~/Library/Mobile Documents/iCloud~md~obsidian/Documents/<vault name>",
+      "required": true
+    },
+    "vault_guide": {
+      "type": "string",
+      "title": "About this vault (optional)",
+      "description": "Conventions that help Claude find its way around: how notes are named, what the folders hold. For example: Weekly notes are named by their Monday-Friday dates, like 0518-0522.",
+      "required": false,
+      "default": ""
+    },
+    "query_log": {
+      "type": "boolean",
+      "title": "Log questions (optional)",
+      "description": "Keep a log of what Claude asks the vault, on this Mac, inside the vault's index folder, to measure search with obsidian-search-eval. Note text is never logged.",
+      "required": false,
+      "default": false
+    }
+  },
+  "mcpServers": {
+    "obsidian-search": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/unnitin/obsidian-mcp#subdirectory=packages/backend",
+        "obsidian-search-mcp"
+      ],
+      "env": {
+        "VAULT_PATH": "${user_config.vault_path}",
+        "OBSIDIAN_SEARCH_VAULT_GUIDE": "${user_config.vault_guide}",
+        "OBSIDIAN_SEARCH_QUERY_LOG": "${user_config.query_log}"
+      }
+    }
+  }
+}
