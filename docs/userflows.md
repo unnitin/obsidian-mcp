@@ -13,7 +13,7 @@ graph LR
     subgraph iCloud ["☁️ Obsidian Vault (iCloud Sync)"]
         Notes["📝 Notes/*.md"]
         PDFs["📄 PDFs"]
-        DB[".obsidian-search/<br/>semantic-search.db<br/>(sqlite-vec)"]
+        DB[".obsidian-search/&lt;mac&gt;/<br/>semantic-search.db<br/>(sqlite-vec + FTS5)"]
     end
 
     subgraph Backend ["🐍 Python Backend (local process)"]
