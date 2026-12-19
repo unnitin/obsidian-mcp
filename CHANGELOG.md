@@ -6,6 +6,33 @@ All notable changes to obsidian-mcp are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **`obsidian-search-eval`**: scores search against a file of questions and the
+  notes that should answer them (hit@1/3/5/10, mean reciprocal rank), on a
+  throwaway index, and reports files that fail to index and chunks longer than
+  the embedding model reads.
+- **`OBSIDIAN_SEARCH_VAULT_GUIDE`**: your vault's conventions, added to the MCP
+  server's instructions.
+
+### Changed — the tools a model sees
+
+- **Server instructions** describe the vault, its paths and that writes only
+  add; tool routing stays in each tool's description.
+- **Every tool description is a contract**: what it does, when to use it, what
+  it returns and its limits, in place of one-liners and "IMPORTANT: Always…"
+  steering. Every parameter is described; source types are an enum; `top_k` is
+  bounded 1–50.
+- **MCP annotations and titles** on every tool: read-only, destructive,
+  idempotent and open-world hints a client can use for permission prompts.
+- **Paths are relative to the vault** in every result, and accepted back as
+  such. Absolute paths inside the vault are still accepted.
+- **`index_note` and `index_pdf` are one tool, `index_file`.**
+- **`get_note_content` refuses a PDF** with a pointer to searching it, instead
+  of failing to decode it.
+- The weekly-note naming hint in `get_note_content` described one person's
+  vault; that belongs in `OBSIDIAN_SEARCH_VAULT_GUIDE`.
+
 ### Removed
 
 - **The HTTP API.** `obsidian-search-api` (FastAPI on port 51234) is gone, with

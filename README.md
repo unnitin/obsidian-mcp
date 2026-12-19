@@ -255,14 +255,36 @@ Available MCP tools:
 | `create_note` | Create a new markdown note and index it (never overwrites) |
 | `append_to_note` | Append to an existing note and reindex it |
 | `index_url` | Fetch, chunk, and index a URL |
-| `index_pdf` | Index a PDF inside the vault |
-| `index_note` | Force a re-index of a single markdown note |
+| `index_file` | Re-index one note or PDF now (saved files are indexed automatically) |
 | `get_index_status` | Total chunks, documents, last indexed time |
 | `list_indexed_files` | All indexed documents with chunk counts |
 | `remove_from_index` | Remove a document from the index (leaves the file on disk) |
 
-Every path argument is confined to the vault; writes are additive only — no
-tool can overwrite, move, or delete a note.
+Paths are relative to the vault root, and confined to it; writes are additive
+only — no tool can overwrite, move, or delete a note.
+
+Each tool tells the model what it does, when to use it and what it returns, and
+carries MCP annotations (read-only, destructive, reaches the internet) that
+clients can use to decide what needs your permission. The server's instructions
+describe the vault in general terms; add your vault's own conventions with
+`OBSIDIAN_SEARCH_VAULT_GUIDE`, for example how weekly notes are named.
+
+### Measuring search quality
+
+`obsidian-search-eval` scores search against a file of questions and the notes
+that should answer them, using a throwaway index (the vault's own index is not
+touched):
+
+```bash
+uv run obsidian-search-eval --vault "/path/to/vault" \
+  --questions ~/.config/obsidian-search/eval-questions.jsonl
+```
+
+One JSON object per line: `{"question": "...", "expected": ["Folder/Note.md"]}`.
+It reports how often the right note comes first, in the top 3, 5 and 10, the
+mean reciprocal rank, files that failed to index, and chunks longer than the
+embedding model reads. Keep the questions file outside the repository — it
+describes your notes.
 
 ---
 
@@ -309,6 +331,7 @@ All settings can be set via environment variables or a `.env` file in the projec
 |----------|---------|-------------|
 | `VAULT_PATH` | *(required)* | Absolute path to your Obsidian vault |
 | `OBSIDIAN_SEARCH_ALLOW_PRIVATE_URLS` | `false` | Allow `index_url` to fetch private/loopback addresses |
+| `OBSIDIAN_SEARCH_VAULT_GUIDE` | *(empty)* | Conventions of your vault, added to the server's instructions for the model |
 | `OBSIDIAN_SEARCH_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | HuggingFace model ID |
 | `OBSIDIAN_SEARCH_DEVICE` | `cpu` | Torch device for the embedder and reranker. MPS costs ~1 GB of address space per model |
 | `OBSIDIAN_SEARCH_DEFAULT_TOP_K` | `10` | Result count when a caller omits `top_k` |

@@ -189,7 +189,7 @@ Latency budget (Apple Silicon M-series):
 | `search_notes` | `query`, `top_k=10`, `source_types?`, `tags?` | Semantic search across all indexed content |
 | `get_note_content` | `file_path` | Read full note text by vault-relative path |
 | `index_url` | `url`, `tags?` | Fetch, extract, chunk, and index a URL |
-| `index_pdf` | `file_path` | Index a PDF at absolute path |
+| `index_file` | `file_path` | Re-index one note or PDF in the vault |
 | `get_index_status` | — | Total chunks, documents, last indexed, DB size |
 | `list_indexed_files` | `source_type?` | All indexed documents with chunk counts |
 | `remove_from_index` | `file_path` | Remove a document and its chunks |
@@ -220,8 +220,8 @@ markdown-only, system/excluded folders refused. Each write is indexed inline
 through the same pipeline the watcher uses, so new content is immediately
 searchable; the watcher's later event is a no-op via mtime dedup.
 
-MCP tools exposed: `create_note`, `append_to_note`, plus `index_note` for
-forcing a re-index of a single markdown file.
+MCP tools exposed: `create_note`, `append_to_note`, plus `index_file` for
+forcing a re-index of a single note or PDF.
 
 Notes edited in Obsidian need no hook: the file watcher picks up saves from
 disk (see below).

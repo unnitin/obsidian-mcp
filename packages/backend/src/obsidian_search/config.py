@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     # Indexing
     excluded_folders: list[str] = []
 
+    # Conventions of this vault that help a model find its way around it (how
+    # notes are named, what the folders hold), added to the MCP server's
+    # instructions. Set per vault, e.g. in the MCP client's env block.
+    vault_guide: str = ""
+
     # URL ingestion — private, loopback, and link-local targets are refused by
     # default so the index_url tool cannot be pointed at the local network or a
     # cloud metadata endpoint. Enable for an intranet wiki you trust.
@@ -76,6 +81,18 @@ class Settings(BaseSettings):
     @property
     def db_path(self) -> Path:
         return self.db_dir / "semantic-search.db"
+
+    def relative_path(self, file_path: str) -> str:
+        """*file_path* relative to the vault root; URLs and outside paths unchanged."""
+        if file_path.startswith(("http://", "https://")):
+            return file_path
+        path = Path(file_path)
+        for root in (self.vault_path, self.vault_path.resolve()):
+            try:
+                return path.relative_to(root).as_posix()
+            except ValueError:
+                continue
+        return file_path
 
     def resolve_in_vault(self, file_path: str | Path) -> Path:
         """Resolve *file_path* and confirm it stays inside the vault.

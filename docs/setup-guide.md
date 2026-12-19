@@ -84,6 +84,7 @@ prefix.
 |----------|---------|-------------|
 | `VAULT_PATH` | *(required)* | Absolute path to your Obsidian vault |
 | `OBSIDIAN_SEARCH_ALLOW_PRIVATE_URLS` | `false` | Let `index_url` fetch private/loopback/link-local addresses |
+| `OBSIDIAN_SEARCH_VAULT_GUIDE` | *(empty)* | Conventions of your vault (how notes are named, what folders hold), added to the server's instructions for the model |
 | `OBSIDIAN_SEARCH_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | HuggingFace model ID (~130 MB, 384 dims) |
 | `OBSIDIAN_SEARCH_DEVICE` | `cpu` | Torch device for the embedder and the reranker |
 | `OBSIDIAN_SEARCH_EMBEDDING_BATCH_SIZE` | `32` | Texts per model batch; also sizes the indexing transaction (×8) |

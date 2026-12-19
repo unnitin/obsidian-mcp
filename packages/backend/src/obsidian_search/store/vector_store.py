@@ -252,6 +252,10 @@ class VectorStore:
         )
         return [row[0] for row in cur]
 
+    def chunk_texts(self) -> list[str]:
+        """Every stored chunk's text, in no particular order (used by the evaluation)."""
+        return [row[0] for row in self._conn_().execute("SELECT content FROM chunks")]
+
     def list_documents(self, source_type: str | None = None) -> list[dict[str, Any]]:
         """One row per indexed document, with chunk count and newest mtime.
 
