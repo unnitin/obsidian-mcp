@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 from obsidian_search.config import Settings
 from obsidian_search.embedding.embedder import Embedder
 from obsidian_search.ingestion.chunker_markdown import MarkdownChunker
+from obsidian_search.ingestion.dates import note_date
 from obsidian_search.models import IngestResult
 from obsidian_search.store.vector_store import VectorStore
 
@@ -96,6 +97,13 @@ class IndexingPipeline:
 
         if not chunks:
             return IngestResult(chunks_added=0, status="ok")
+
+        # Every passage carries the date its note is about, for date filters
+        # and for answering "latest" questions.
+        date = note_date(path.stem, chunks[0].metadata, mtime)
+        chunks = [
+            c.model_copy(update={"metadata": {**c.metadata, "note_date": date}}) for c in chunks
+        ]
 
         # Remove stale chunks for this file before upserting
         removed = self.store.delete_by_file(file_path)

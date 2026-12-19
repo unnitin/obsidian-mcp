@@ -62,7 +62,11 @@ Once connected, Claude can use these tools in any conversation:
 
 | Tool | Description |
 |------|-------------|
-| `search_notes` | Semantic search across all indexed notes, PDFs, and web pages |
+| `search_notes` | Search notes, PDFs and web pages by meaning and keywords; filter by kind, tag, folder, date |
+| `recent_notes` | Notes changed in the last N days |
+| `find_related` | Notes closest in meaning to a given note |
+| `get_links` | A note's wikilinks and its backlinks |
+| `list_tags` | Tags in use, with note counts |
 | `get_note_content` | Read the full text of any note by path |
 | `create_note` | Create a new markdown note and index it — fails if the file exists |
 | `append_to_note` | Append to an existing note and reindex it — fails if it does not exist |

@@ -86,6 +86,9 @@ prefix.
 | `OBSIDIAN_SEARCH_ALLOW_PRIVATE_URLS` | `false` | Let `index_url` fetch private/loopback/link-local addresses |
 | `OBSIDIAN_SEARCH_VAULT_GUIDE` | *(empty)* | Conventions of your vault (how notes are named, what folders hold), added to the server's instructions for the model |
 | `OBSIDIAN_SEARCH_KEYWORD_SEARCH` | `true` | Merge keyword (BM25) matches with matches by meaning; `false` for meaning only |
+| `OBSIDIAN_SEARCH_MAX_PASSAGES_PER_NOTE` | `2` | Most passages from one note in a result list (`0` for no limit) |
+| `OBSIDIAN_SEARCH_QUERY_LOG` | `false` | Log every tool call (never note text) to `.obsidian-search/<machine>/queries.jsonl` |
+| `OBSIDIAN_SEARCH_MACHINE_NAME` | *(computer name)* | This Mac's folder name inside `.obsidian-search/` |
 | `OBSIDIAN_SEARCH_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | HuggingFace model ID (~130 MB, 384 dims) |
 | `OBSIDIAN_SEARCH_DEVICE` | `cpu` | Torch device for the embedder and the reranker |
 | `OBSIDIAN_SEARCH_EMBEDDING_BATCH_SIZE` | `32` | Texts per model batch; also sizes the indexing transaction (×8) |

@@ -20,7 +20,16 @@ from obsidian_search.ingestion.pipeline import IndexingPipeline
 from obsidian_search.mcp.server import INSTRUCTIONS, _build_mcp_server, instructions
 from obsidian_search.store.vector_store import VectorStore
 
-READ_ONLY = {"search_notes", "get_note_content", "list_indexed_files", "get_index_status"}
+READ_ONLY = {
+    "search_notes",
+    "get_note_content",
+    "list_indexed_files",
+    "get_index_status",
+    "recent_notes",
+    "find_related",
+    "get_links",
+    "list_tags",
+}
 DESTRUCTIVE = {"remove_from_index"}
 OPEN_WORLD = {"index_url"}
 SOURCE_TYPES = {"markdown", "pdf", "web"}

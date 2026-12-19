@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import datetime
+import time
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
 from obsidian_search.config import Settings
 from obsidian_search.embedding.embedder import Embedder
-from obsidian_search.ingestion.pipeline import IndexingPipeline
+from obsidian_search.ingestion.pipeline import IndexingPipeline, iter_vault_files
+from obsidian_search.querylog import QueryLog
 from obsidian_search.store.vector_store import VectorStore
 from obsidian_search.vault.writer import VaultWriter
 from obsidian_search.watcher.vault_watcher import VaultWatcher
@@ -30,6 +33,23 @@ Nothing here deletes, moves or overwrites the user's writing: notes can only be 
 created or appended to."""
 
 SourceTypeName = Literal["markdown", "pdf", "web"]
+
+IsoDay = Annotated[
+    str | None,
+    Field(
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        description="A day as YYYY-MM-DD. A note's date comes from its frontmatter "
+        "(date or created), else a date in its file name, else when it last changed.",
+    ),
+]
+
+Folder = Annotated[
+    str | None,
+    Field(
+        description='A folder relative to the vault root, e.g. "Projects/2026"; only '
+        "notes inside it (at any depth) are included."
+    ),
+]
 
 VaultPath = Annotated[
     str,
@@ -82,6 +102,7 @@ def _build_mcp_server(
 
     mcp = FastMCP("obsidian-search", instructions=instructions(settings))
     rel = settings.relative_path
+    qlog = QueryLog(settings.query_log_path)
 
     read_only = _hints(readOnlyHint=True, idempotentHint=True, openWorldHint=False)
 
@@ -114,34 +135,80 @@ def _build_mcp_server(
             list[str] | None,
             Field(
                 description="Only return passages from notes carrying at least one of "
-                "these tags (frontmatter or inline #tags), written without the #."
+                "these tags (frontmatter or inline #tags), written without the #. "
+                "list_tags shows which exist."
             ),
         ] = None,
+        folder: Folder = None,
+        date_from: Annotated[
+            IsoDay, Field(description="Only notes dated on or after this day.")
+        ] = None,
+        date_to: Annotated[
+            IsoDay, Field(description="Only notes dated on or before this day.")
+        ] = None,
+        nearby: Annotated[
+            bool,
+            Field(
+                description="Also return the passages just before and after each result "
+                "in its note, for context without reading the whole note."
+            ),
+        ] = False,
     ) -> list[dict[str, Any]]:
-        """Find passages in the user's vault that match a question or topic by meaning
-        rather than exact wording.
+        """Find passages in the user's vault that match a question or topic, by meaning
+        and by exact words (names, acronyms, numbers) together.
 
         Use it first for any question the user's notes might answer, and to find a
-        note's path before reading or appending to it. Each result is one passage:
-        its note's path (or a web page's URL), the headings above it, its kind, a
-        score from 0 to 1 where higher is closer, and the passage text. Results come
-        best first, and several can come from the same note. A passage can stop
-        mid-thought, so read the whole note when it doesn't settle the question. The
-        index follows saved changes within seconds while the server runs.
+        note's path before reading or appending to it. Narrow it with folder or a
+        date range when the question names a period ("in March", "last week"). Each
+        result is one passage with its note's path (or a web page's URL), title,
+        date, the headings above it, its kind, a score from 0 to 1 where higher is
+        closer in meaning, and the text. Results come best first, at most two from
+        any one note. A passage can stop mid-thought: ask for nearby passages, or
+        read the whole note, when it doesn't settle the question.
         """
+        started = time.monotonic()
         kinds = list[str](source_types) if source_types else None
-        results = searcher.search(query=query, top_k=top_k, source_types=kinds, tags=tags)
-        return [
-            {
+        results = searcher.search(
+            query=query,
+            top_k=top_k,
+            source_types=kinds,
+            tags=tags,
+            folder=folder,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        found: list[dict[str, Any]] = []
+        for r in results:
+            item: dict[str, Any] = {
                 "file_path": rel(r.file_path),
+                "title": r.url or PurePosixPath(rel(r.file_path)).stem,
+                "date": r.note_date,
                 "header_path": r.header_path,
                 "source_type": r.source_type,
                 "url": r.url,
                 "score": round(r.score, 4),
                 "content": r.content,
             }
-            for r in results
-        ]
+            if nearby and r.chunk_index is not None:
+                around = store.passages_around(r.file_path, r.chunk_index)
+                item["before"] = around.get(r.chunk_index - 1)
+                item["after"] = around.get(r.chunk_index + 1)
+            found.append(item)
+        qlog.record(
+            "search_notes",
+            {
+                "query": query,
+                "top_k": top_k,
+                "source_types": kinds,
+                "tags": tags,
+                "folder": folder,
+                "date_from": date_from,
+                "date_to": date_to,
+            },
+            [f["file_path"] for f in found],
+            (time.monotonic() - started) * 1000,
+        )
+        return found
 
     @mcp.tool(title="Read a note", annotations=read_only)
     def get_note_content(file_path: VaultPath) -> str:
@@ -163,7 +230,134 @@ def _build_mcp_server(
                 f"No note at {file_path!r}. Find the right path with search_notes or "
                 "list_indexed_files."
             )
+        qlog.record("get_note_content", {"file_path": rel(str(path))})
         return path.read_text(encoding="utf-8")
+
+    @mcp.tool(title="Recent notes", annotations=read_only)
+    def recent_notes(
+        days: Annotated[
+            int, Field(ge=1, le=3650, description="How far back to look, in days.")
+        ] = 7,
+        folder: Folder = None,
+        limit: Annotated[int, Field(ge=1, le=100, description="At most this many notes.")] = 20,
+    ) -> list[dict[str, Any]]:
+        """List the notes changed in the last few days, most recently changed first.
+
+        Use it for what the user has been writing or working on lately ("what did I
+        note this week?", "what changed in Projects?"); for notes about a topic, use
+        search_notes, with date_from for a topic within a period. Each entry has the
+        note's path, title, date, when it last changed (ISO time) and how many
+        passages it has. Only vault notes and PDFs are listed, not web pages.
+        """
+        since = time.time() - days * 86400
+        prefix = settings.folder_prefix(folder) if folder else None
+        notes = [
+            {
+                "file_path": rel(d["file_path"]),
+                "title": PurePosixPath(rel(d["file_path"])).stem,
+                "date": d["note_date"],
+                "modified": datetime.datetime.fromtimestamp(d["last_mtime"]).isoformat(
+                    timespec="minutes"
+                ),
+                "passages": d["chunk_count"],
+            }
+            for d in store.recent_documents(since, prefix, limit)
+        ]
+        qlog.record(
+            "recent_notes",
+            {"days": days, "folder": folder, "limit": limit},
+            [n["file_path"] for n in notes],
+        )
+        return notes
+
+    @mcp.tool(title="Related notes", annotations=read_only)
+    def find_related(
+        file_path: VaultPath,
+        limit: Annotated[int, Field(ge=1, le=30, description="At most this many notes.")] = 10,
+    ) -> list[dict[str, Any]]:
+        """Find the notes closest in meaning to a given note, most related first.
+
+        Use it when the user asks what else they have written on the same subject as
+        a note, or to widen a search once one relevant note is found; for a topic
+        described in words, search_notes is the tool. Each result has the related
+        note's path, title, date, a score from 0 to 1 and the passage of it that
+        matched best. The note itself is left out, and a note that isn't indexed yet
+        returns an empty list.
+        """
+        path = settings.resolve_in_vault(file_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"No note at {file_path!r}.")
+        related = [
+            {
+                "file_path": rel(chunk.file_path),
+                "title": chunk.url or PurePosixPath(rel(chunk.file_path)).stem,
+                "date": chunk.metadata.get("note_date"),
+                "score": round(score, 4),
+                "passage": chunk.content,
+            }
+            for chunk, score in searcher.related(str(path), limit)
+        ]
+        qlog.record(
+            "find_related",
+            {"file_path": rel(str(path)), "limit": limit},
+            [str(r["file_path"]) for r in related],
+        )
+        return related
+
+    @mcp.tool(title="Links of a note", annotations=read_only)
+    def get_links(file_path: VaultPath) -> dict[str, Any]:
+        """List a note's [[wikilinks]] and the notes that link to it.
+
+        Use it to follow how a note connects to people, projects and other notes,
+        for example to gather everything linked to a person's page. Outgoing links
+        come with the vault path each resolves to (null when no file matches, such
+        as a note not written yet), the heading it points at and whether it embeds
+        the target; backlinks list each linking note with how many times it links.
+        It reads the vault's files, so it reflects saved changes at once.
+        """
+        from obsidian_search.vault.links import LinkResolver, backlinks, parse_links
+
+        path = settings.resolve_in_vault(file_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"No note at {file_path!r}.")
+        source = rel(str(path))
+        root = settings.vault_path
+        files = [
+            rel(str(p))
+            for p in root.rglob("*")
+            if p.is_file() and not any(part.startswith(".") for part in p.relative_to(root).parts)
+        ]
+        resolver = LinkResolver(files)
+        outgoing = [
+            {
+                "target": link.target,
+                "file_path": resolver.resolve(link.target, source),
+                "heading": link.heading,
+                "embed": link.embed,
+            }
+            for link in parse_links(path.read_text(encoding="utf-8"))
+        ]
+        notes = (
+            (rel(str(p)), p.read_text(encoding="utf-8", errors="replace"))
+            for p in iter_vault_files(settings)
+            if p.suffix.lower() == ".md"
+        )
+        incoming = [{"file_path": p, "count": n} for p, n in backlinks(source, notes, resolver)]
+        qlog.record("get_links", {"file_path": source})
+        return {"file_path": source, "links": outgoing, "backlinks": incoming}
+
+    @mcp.tool(title="Tags", annotations=read_only)
+    def list_tags(
+        limit: Annotated[int, Field(ge=1, le=500, description="At most this many tags.")] = 100,
+    ) -> list[dict[str, Any]]:
+        """List the tags used across the indexed notes, most used first.
+
+        Use it before filtering search_notes by tags, so the filter names tags that
+        exist, or when the user asks how their notes are organised. Each entry has
+        the tag, written without the #, and how many notes carry it. Tags come from
+        both frontmatter and inline #tags.
+        """
+        return store.tag_counts(limit)
 
     @mcp.tool(title="List indexed documents", annotations=read_only)
     def list_indexed_files(
@@ -300,6 +494,7 @@ def _build_mcp_server(
         path, the action ("created"), the bytes written and the passages indexed.
         """
         result = writer.create_note(file_path, content).model_dump()
+        qlog.record("create_note", {"file_path": rel(result["file_path"])})
         return {**result, "file_path": rel(result["file_path"])}
 
     @mcp.tool(title="Append to a note", annotations=writes)
@@ -316,6 +511,7 @@ def _build_mcp_server(
         bytes written and the passages indexed.
         """
         result = writer.append_to_note(file_path, content).model_dump()
+        qlog.record("append_to_note", {"file_path": rel(result["file_path"])})
         return {**result, "file_path": rel(result["file_path"])}
 
     return mcp

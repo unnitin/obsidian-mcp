@@ -3,6 +3,8 @@ two rankings, optionally rerank, and report each passage's similarity."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from obsidian_search.config import Settings
@@ -44,20 +46,28 @@ class Searcher:
         top_k: int | None = None,
         source_types: list[str] | None = None,
         tags: list[str] | None = None,
+        folder: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
     ) -> list[SearchResult]:
         if top_k is None:
             top_k = self.settings.default_top_k
+        filters: dict[str, Any] = {
+            "source_types": source_types,
+            "tags": tags,
+            "path_prefix": self.settings.folder_prefix(folder) if folder else None,
+            "date_from": date_from,
+            "date_to": date_to,
+        }
 
         # Embed query
         query_vec: np.ndarray = self.embedder.encode_query(query)
 
         # ANN search — fetch more candidates than needed for post-filtering / reranking
         width = self.settings.rerank_candidates
-        candidates = self.store.search(
-            query_vector=query_vec, top_k=width, source_types=source_types, tags=tags
-        )
+        candidates = self.store.search(query_vector=query_vec, top_k=width, **filters)
         keyword_hits = (
-            self.store.keyword_search(query, top_k=width, source_types=source_types, tags=tags)
+            self.store.keyword_search(query, top_k=width, **filters)
             if self.settings.keyword_search
             else []
         )
@@ -77,6 +87,7 @@ class Searcher:
             similarity[chunk_id] = float(np.clip(np.dot(query_vec, vec), 0.0, 1.0))
 
         order = fuse([c.id for c, _ in candidates], [c.id for c, _ in keyword_hits])
+        order = self._spread(order, chunks)
         ann_scored: list[tuple[Chunk, float]] = [
             (chunks[i], similarity.get(i, 0.0)) for i in order[:width]
         ]
@@ -105,7 +116,43 @@ class Searcher:
                     file_path=chunk.file_path,
                     header_path=chunk.header_path,
                     url=chunk.url,
+                    chunk_index=chunk.chunk_index,
+                    note_date=chunk.metadata.get("note_date"),
                 )
             )
 
         return results
+
+    def _spread(self, order: list[str], chunks: dict[str, Chunk]) -> list[str]:
+        """*order* with at most max_passages_per_note from any one document."""
+        cap = self.settings.max_passages_per_note
+        if cap < 1:
+            return order
+        seen: dict[str, int] = {}
+        kept: list[str] = []
+        for chunk_id in order:
+            path = chunks[chunk_id].file_path
+            if seen.get(path, 0) < cap:
+                seen[path] = seen.get(path, 0) + 1
+                kept.append(chunk_id)
+        return kept
+
+    def related(self, file_path: str, limit: int = 10) -> list[tuple[Chunk, float]]:
+        """Documents closest in meaning to the one at *file_path*, best first.
+
+        The note is represented by the mean of its passages' vectors; each other
+        document is scored by its closest passage, which is returned with it.
+        """
+        vectors = self.store.document_vectors(file_path)
+        if vectors.size == 0:
+            return []
+        centre = vectors.mean(axis=0)
+        centre = centre / (np.linalg.norm(centre) or 1.0)
+        best: dict[str, tuple[Chunk, float]] = {}
+        for chunk, dist in self.store.search(centre, top_k=self.settings.rerank_candidates * 2):
+            if chunk.file_path == file_path:
+                continue
+            score = float(np.clip(1.0 - (dist**2) / 2.0, 0.0, 1.0))
+            if chunk.file_path not in best or score > best[chunk.file_path][1]:
+                best[chunk.file_path] = (chunk, score)
+        return sorted(best.values(), key=lambda pair: pair[1], reverse=True)[:limit]

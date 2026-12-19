@@ -60,7 +60,9 @@ See [`docs/userflows.md`](docs/userflows.md) for detailed Mermaid diagrams of ev
 
 - **Hybrid:** the query is matched by meaning (embedding ANN search) and by keywords (BM25 over the same chunks, in SQLite FTS5); the two rankings are merged by reciprocal rank fusion, then optionally reranked
 - Keywords catch names, acronyms and exact phrases a small embedding model blurs
-- Filter by source type (`markdown`, `pdf`, `web`) or Obsidian tags
+- Filter by source type (`markdown`, `pdf`, `web`), Obsidian tags, folder, or the note's date
+- Every note has a date: frontmatter `date`/`created`, else a date in its file name (including weekly `1116-1120` and daily `0122` names), else when it last changed
+- At most two passages per note in a result list, each with its note's title and date
 - ~50–120 ms end-to-end on Apple Silicon
 
 ### Vector storage
@@ -253,7 +255,11 @@ Available MCP tools:
 
 | Tool | Description |
 |------|-------------|
-| `search_notes` | Semantic search with optional type/tag filters |
+| `search_notes` | Search by meaning and keywords; filters by kind, tag, folder and date; optional nearby passages |
+| `recent_notes` | Notes changed in the last N days, newest first |
+| `find_related` | Notes closest in meaning to a given note |
+| `get_links` | A note's `[[wikilinks]]` and the notes linking to it |
+| `list_tags` | Tags in use, with how many notes carry each |
 | `get_note_content` | Read a full note by vault-relative path |
 | `create_note` | Create a new markdown note and index it (never overwrites) |
 | `append_to_note` | Append to an existing note and reindex it |
@@ -286,8 +292,20 @@ uv run obsidian-search-eval --vault "/path/to/vault" \
 One JSON object per line: `{"question": "...", "expected": ["Folder/Note.md"]}`.
 It reports how often the right note comes first, in the top 3, 5 and 10, the
 mean reciprocal rank, files that failed to index, and chunks longer than the
-embedding model reads. Keep the questions file outside the repository — it
-describes your notes.
+embedding model reads. Add `"type"` to a question (`person`, `timeline`,
+`lookup`, …) for the same figures per type. Keep the questions file outside the
+repository — it describes your notes.
+
+With `OBSIDIAN_SEARCH_QUERY_LOG=true`, each Mac logs what it was asked to its own
+file in the vault's index folder, so iCloud gathers every Mac's questions without
+two machines writing one file. Turn them into test questions to review:
+
+```bash
+uv run obsidian-search-eval --vault "/path/to/vault" --draft-from-logs drafts.jsonl
+```
+
+Each draft guesses the expected notes from the ones read right after the search;
+check them before adding the drafts to your questions file.
 
 ---
 
@@ -336,6 +354,9 @@ All settings can be set via environment variables or a `.env` file in the projec
 | `OBSIDIAN_SEARCH_ALLOW_PRIVATE_URLS` | `false` | Allow `index_url` to fetch private/loopback addresses |
 | `OBSIDIAN_SEARCH_VAULT_GUIDE` | *(empty)* | Conventions of your vault, added to the server's instructions for the model |
 | `OBSIDIAN_SEARCH_KEYWORD_SEARCH` | `true` | Merge keyword (BM25) matches with matches by meaning; `false` for meaning only |
+| `OBSIDIAN_SEARCH_MAX_PASSAGES_PER_NOTE` | `2` | Most passages from one note in a result list (`0` for no limit) |
+| `OBSIDIAN_SEARCH_QUERY_LOG` | `false` | Log every tool call (never note text) to `.obsidian-search/<machine>/queries.jsonl` in the vault |
+| `OBSIDIAN_SEARCH_MACHINE_NAME` | *(computer name)* | This Mac's folder name inside `.obsidian-search/` |
 | `OBSIDIAN_SEARCH_EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | HuggingFace model ID |
 | `OBSIDIAN_SEARCH_DEVICE` | `cpu` | Torch device for the embedder and reranker. MPS costs ~1 GB of address space per model |
 | `OBSIDIAN_SEARCH_DEFAULT_TOP_K` | `10` | Result count when a caller omits `top_k` |

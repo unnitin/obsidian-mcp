@@ -8,6 +8,24 @@ All notable changes to obsidian-mcp are documented here.
 
 ### Added
 
+- **Four tools:** `recent_notes` (notes changed in the last N days),
+  `find_related` (notes closest in meaning to a note), `get_links` (a note's
+  `[[wikilinks]]`, resolved as Obsidian resolves them, and its backlinks) and
+  `list_tags` (tags with note counts).
+- **`search_notes` filters by folder and date** (`folder`, `date_from`,
+  `date_to`), and can return the passages around each result (`nearby`). Each
+  result carries its note's title and date.
+- **Every note has a date**: frontmatter `date`/`created`, else a date in the
+  file name (ISO, weekly `1116-1120`, daily `0122`, with the year from when the
+  file last changed), else when it last changed.
+- **At most two passages per note** in a result list
+  (`OBSIDIAN_SEARCH_MAX_PASSAGES_PER_NOTE`), so ten results cover more notes.
+- **An opt-in question log** (`OBSIDIAN_SEARCH_QUERY_LOG=true`): each machine
+  appends its tool calls, never note text, to
+  `.obsidian-search/<machine>/queries.jsonl`; `obsidian-search-eval
+  --draft-from-logs` turns them into test questions to review. Questions can
+  carry a `type`, and the report gives figures per type.
+
 - **`obsidian-search-eval`**: scores search against a file of questions and the
   notes that should answer them (hit@1/3/5/10, mean reciprocal rank), on a
   throwaway index, and reports files that fail to index and chunks longer than

@@ -4,11 +4,16 @@
 
 The questions file is JSON Lines, one object per line::
 
-    {"question": "when did I service the boiler?", "expected": ["Home/Boiler.md"]}
+    {"question": "when did I service the boiler?", "expected": ["Home/Boiler.md"],
+     "type": "lookup"}
 
 ``expected`` lists vault-relative paths (or URLs). A question is answered at
 rank *r* when one of them is the *r*-th distinct document in the results; the
-report gives hit@1/3/5/10 and the mean reciprocal rank over the top 10.
+report gives hit@1/3/5/10 and the mean reciprocal rank over the top 10, overall
+and per ``type`` when questions carry one (person, timeline, lookup, ...).
+
+``--draft-from-logs FILE`` turns the server's opt-in question logs into drafts
+of such lines, with a guess at the expected notes for a person to check.
 
 The index is built from scratch in a temporary directory, never in the vault,
 so the vault's own index is untouched and every run measures the chunking and
@@ -44,6 +49,7 @@ class _Searches(Protocol):
 class Question:
     question: str
     expected: tuple[str, ...]
+    type: str | None = None
 
 
 @dataclass
@@ -62,6 +68,7 @@ class Answer:
     expected: list[str]
     rank: int | None
     top: list[str]
+    type: str | None = None
 
 
 @dataclass
@@ -72,6 +79,7 @@ class Report:
     mrr: float
     index: IndexReport
     answers: list[Answer]
+    by_type: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
 def load_questions(path: Path) -> list[Question]:
@@ -93,7 +101,10 @@ def load_questions(path: Path) -> list[Question]:
             or not all(isinstance(e, str) and e for e in expected)
         ):
             raise ValueError(f"{path}:{number}: 'expected' must be a list of paths")
-        questions.append(Question(question.strip(), tuple(expected)))
+        kind = row.get("type")
+        if kind is not None and not isinstance(kind, str):
+            raise ValueError(f"{path}:{number}: 'type' must be text")
+        questions.append(Question(question.strip(), tuple(expected), kind or None))
     if not questions:
         raise ValueError(f"{path}: no questions")
     return questions
@@ -119,14 +130,38 @@ def evaluate(
         documents = rank_documents(searcher.search(q.question, top_k=candidates), settings)
         expected = {e.lstrip("/") for e in q.expected}
         rank = next((i for i, d in enumerate(documents, 1) if d in expected), None)
-        answers.append(Answer(q.question, sorted(expected), rank, documents[:5]))
-    n = len(answers)
-    hits = {
+        answers.append(Answer(q.question, sorted(expected), rank, documents[:5], q.type))
+    return _hits(answers), _mrr(answers), answers
+
+
+def _hits(answers: Sequence[Answer]) -> dict[str, float]:
+    n = len(answers) or 1
+    return {
         f"hit@{k}": sum(1 for a in answers if a.rank is not None and a.rank <= k) / n
         for k in CUTOFFS
     }
-    mrr = sum(1 / a.rank for a in answers if a.rank is not None and a.rank <= 10) / n
-    return hits, mrr, answers
+
+
+def _mrr(answers: Sequence[Answer]) -> float:
+    n = len(answers) or 1
+    return sum(1 / a.rank for a in answers if a.rank is not None and a.rank <= 10) / n
+
+
+def by_type(answers: Sequence[Answer]) -> dict[str, dict[str, float]]:
+    """hit@1, hit@5 and MRR@10 for each question type, when questions have types."""
+    groups: dict[str, list[Answer]] = {}
+    for a in answers:
+        if a.type:
+            groups.setdefault(a.type, []).append(a)
+    return {
+        kind: {
+            "questions": len(group),
+            "hit@1": _hits(group)["hit@1"],
+            "hit@5": _hits(group)["hit@5"],
+            "mrr": _mrr(group),
+        }
+        for kind, group in sorted(groups.items())
+    }
 
 
 def build_index(
@@ -164,6 +199,11 @@ def format_report(report: Report) -> str:
     ]
     if idx.token_limit is not None:
         lines.append(f"  chunks longer than the model's {idx.token_limit} tokens: {idx.over_limit}")
+    for kind, m in report.by_type.items():
+        lines.append(
+            f"  {kind}: {m['questions']:.0f} questions, hit@1 {m['hit@1']:.0%}, "
+            f"hit@5 {m['hit@5']:.0%}, MRR@10 {m['mrr']:.3f}"
+        )
     missed = [a for a in report.answers if a.rank is None or a.rank > 5]
     if missed:
         lines.append(f"  not in the top 5 ({len(missed)}):")
@@ -210,7 +250,7 @@ def run(
             hits, mrr, answers = evaluate(questions, searcher, settings, settings.rerank_candidates)
         finally:
             store.close()
-    return Report(label, len(questions), hits, mrr, index, answers)
+    return Report(label, len(questions), hits, mrr, index, answers, by_type(answers))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -219,10 +259,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Score retrieval on a vault with a file of questions and expected notes.",
     )
     parser.add_argument("--vault", type=Path, required=True, help="the Obsidian vault")
-    parser.add_argument("--questions", type=Path, required=True, help="JSON Lines file")
+    parser.add_argument("--questions", type=Path, help="JSON Lines file")
     parser.add_argument("--label", default="current", help="a name for this run")
     parser.add_argument("--json", type=Path, help="also write the full report here")
+    parser.add_argument(
+        "--draft-from-logs",
+        type=Path,
+        metavar="FILE",
+        help="write test-question drafts from the vault's question logs to FILE, and stop",
+    )
     args = parser.parse_args(argv)
+    if args.draft_from_logs:
+        return _draft(args.vault, args.draft_from_logs)
+    if args.questions is None:
+        parser.error("--questions is required unless --draft-from-logs is given")
     try:
         questions = load_questions(args.questions)
     except (OSError, ValueError) as exc:
@@ -232,6 +282,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(format_report(report))
     if args.json:
         args.json.write_text(json.dumps(asdict(report), indent=1), encoding="utf-8")
+    return 0
+
+
+def _draft(vault: Path, out: Path) -> int:
+    from obsidian_search.querylog import draft_questions, read_logs
+
+    index_dir = Settings(vault_path=vault).db_dir
+    drafts = draft_questions(list(read_logs(index_dir)))
+    if not drafts:
+        print(f"obsidian-search-eval: no logged searches under {index_dir}", file=sys.stderr)
+        return 1
+    out.write_text("".join(json.dumps(d, ensure_ascii=False) + "\n" for d in drafts), "utf-8")
+    print(f"{len(drafts)} drafts written to {out}: check each 'expected' before using them")
     return 0
 
 

@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,49 @@ _STOPWORD_TEXT = """
     once here
 """
 _STOPWORDS = frozenset(_STOPWORD_TEXT.split())
+
+
+@dataclass(frozen=True)
+class Filters:
+    """What a search may return: kinds, tags, a folder, a range of note dates.
+
+    Folder and dates are compared as text: ``path_prefix`` against the stored
+    path, and ISO dates against each chunk's ``note_date``.
+    """
+
+    source_types: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    path_prefix: str | None = None
+    date_from: str | None = None
+    date_to: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return bool(
+            self.source_types or self.tags or self.path_prefix or self.date_from or self.date_to
+        )
+
+    def admits(self, source_type: str, file_path: str, meta: dict[str, Any]) -> bool:
+        if self.source_types and source_type not in self.source_types:
+            return False
+        if self.tags and not any(t in meta.get("tags", []) for t in self.tags):
+            return False
+        if self.path_prefix and not file_path.startswith(self.path_prefix):
+            return False
+        date = str(meta.get("note_date") or "")
+        if self.date_from and (not date or date < self.date_from):
+            return False
+        return not (self.date_to and (not date or date > self.date_to))
+
+
+def _filters(
+    source_types: list[str] | None,
+    tags: list[str] | None,
+    path_prefix: str | None,
+    date_from: str | None,
+    date_to: str | None,
+) -> Filters:
+    return Filters(tuple(source_types or ()), tuple(tags or ()), path_prefix, date_from, date_to)
 
 
 def fts_query(text: str) -> str | None:
@@ -367,6 +411,9 @@ class VectorStore:
         top_k: int = 50,
         source_types: list[str] | None = None,
         tags: list[str] | None = None,
+        path_prefix: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
     ) -> list[tuple[Chunk, float]]:
         """Return the *top_k* nearest chunks matching the filters, closest first.
 
@@ -381,13 +428,14 @@ class VectorStore:
         it should — at the cost of extra passes for a narrow filter.
         """
         conn = self._conn_()
-        filtered = bool(source_types or tags)
+        filters = _filters(source_types, tags, path_prefix, date_from, date_to)
+        filtered = filters.active
         k = min(top_k * 5, 500)
         total: int | None = None
         results: list[tuple[Chunk, float]] = []
 
         while True:
-            results = self._nearest(conn, query_vector, k, source_types, tags)
+            results = self._nearest(conn, query_vector, k, filters)
             if len(results) >= top_k or not filtered:
                 break
             if total is None:
@@ -404,8 +452,7 @@ class VectorStore:
         conn: sqlite3.Connection,
         query_vector: np.ndarray,
         k: int,
-        source_types: list[str] | None,
-        tags: list[str] | None,
+        filters: Filters,
     ) -> list[tuple[Chunk, float]]:
         """One ANN pass at *k*, hydrated into Chunks and filtered."""
         dist_map: dict[str, float] = {
@@ -423,7 +470,7 @@ class VectorStore:
         if not dist_map:
             return []
 
-        hydrated = self._hydrate(conn, list(dist_map), source_types, tags)
+        hydrated = self._hydrate(conn, list(dist_map), filters)
         return [(chunk, dist_map[chunk.id]) for chunk in hydrated]
 
     def keyword_search(
@@ -432,6 +479,9 @@ class VectorStore:
         top_k: int = 50,
         source_types: list[str] | None = None,
         tags: list[str] | None = None,
+        path_prefix: str | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
     ) -> list[tuple[Chunk, float]]:
         """The *top_k* chunks ranked by BM25 on *query*'s words, best first.
 
@@ -443,7 +493,8 @@ class VectorStore:
         if match is None:
             return []
         conn = self._conn_()
-        filtered = bool(source_types or tags)
+        filters = _filters(source_types, tags, path_prefix, date_from, date_to)
+        filtered = filters.active
         k = top_k * 5 if filtered else top_k
         while True:
             rows = conn.execute(
@@ -453,12 +504,63 @@ class VectorStore:
                 (match, k),
             ).fetchall()
             ranks = {row["id"]: float(row["rank"]) for row in rows}
-            hits = self._hydrate(conn, list(ranks), source_types, tags)
+            hits = self._hydrate(conn, list(ranks), filters)
             if len(hits) >= top_k or len(rows) < k or not filtered:
                 break
             k *= 4
         hits.sort(key=lambda c: ranks[c.id])
         return [(chunk, ranks[chunk.id]) for chunk in hits[:top_k]]
+
+    def recent_documents(
+        self, since_mtime: float, path_prefix: str | None = None, limit: int = 20
+    ) -> list[dict[str, Any]]:
+        """Vault documents changed since *since_mtime*, most recently changed first."""
+        sql = """
+            SELECT file_path, source_type, COUNT(*) AS chunk_count, MAX(mtime) AS last_mtime,
+                   MAX(json_extract(metadata_json, '$.note_date')) AS note_date
+            FROM chunks
+            WHERE source_type != 'web'
+              AND (? IS NULL OR substr(file_path, 1, length(?)) = ?)
+            GROUP BY file_path, source_type
+            HAVING last_mtime >= ?
+            ORDER BY last_mtime DESC
+            LIMIT ?
+        """
+        rows = self._conn_().execute(
+            sql, (path_prefix, path_prefix, path_prefix, since_mtime, limit)
+        )
+        return [dict(row) for row in rows]
+
+    def document_vectors(self, file_path: str) -> np.ndarray:
+        """Every stored vector of one document, one row per passage (maybe none)."""
+        ids = [
+            r[0]
+            for r in self._conn_().execute(
+                "SELECT id FROM chunks WHERE file_path = ? ORDER BY chunk_index", (file_path,)
+            )
+        ]
+        vectors = self.embeddings_for(ids)
+        return np.stack([vectors[i] for i in ids if i in vectors]) if vectors else np.empty((0, 0))
+
+    def passages_around(self, file_path: str, chunk_index: int, span: int = 1) -> dict[int, str]:
+        """Text of the passages within *span* of *chunk_index* in one document."""
+        rows = self._conn_().execute(
+            """SELECT chunk_index, content FROM chunks
+               WHERE file_path = ? AND chunk_index BETWEEN ? AND ?""",
+            (file_path, chunk_index - span, chunk_index + span),
+        )
+        return {int(r[0]): r[1] for r in rows}
+
+    def tag_counts(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Tags across the index with how many documents carry each, most used first."""
+        rows = self._conn_().execute(
+            """SELECT t.value AS tag, COUNT(DISTINCT c.file_path) AS notes
+               FROM chunks c, json_each(c.metadata_json, '$.tags') t
+               WHERE t.type = 'text'
+               GROUP BY t.value ORDER BY notes DESC, tag LIMIT ?""",
+            (limit,),
+        )
+        return [dict(row) for row in rows]
 
     def embeddings_for(self, chunk_ids: list[str]) -> dict[str, np.ndarray]:
         """Stored vectors for *chunk_ids* (those that exist)."""
@@ -475,8 +577,7 @@ class VectorStore:
         self,
         conn: sqlite3.Connection,
         chunk_ids: list[str],
-        source_types: list[str] | None,
-        tags: list[str] | None,
+        filters: Filters = Filters(),  # noqa: B008 — frozen, so a shared default is safe
     ) -> list[Chunk]:
         """Chunks for *chunk_ids* that pass the filters, in no particular order."""
         if not chunk_ids:
@@ -493,9 +594,7 @@ class VectorStore:
         for row in chunk_rows:  # cursor — rows streamed, not held in a list
             meta: dict[str, Any] = json.loads(row["metadata_json"] or "{}")
 
-            if source_types and str(row["source_type"]) not in source_types:
-                continue
-            if tags and not any(t in meta.get("tags", []) for t in tags):
+            if not filters.admits(str(row["source_type"]), row["file_path"], meta):
                 continue
 
             results.append(
